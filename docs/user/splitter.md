@@ -115,7 +115,7 @@ result, you can find:
 | `nodes/table/`, `nodes/figure/` | Table and figure environment fragments and records |
 | `nodes/section/`, `nodes/paragraph/`, etc. | Other recognised semantic blocks |
 | `graph.json`, `graph.sqlite` | The same complete graph and its queryable projection |
-| `sourcegraph.json`, `datagraph.json`, `lemmagraph.json` | Three views generated from the complete graph |
+| `sourcegraph.json`, `datagraph.json`, `lemmagraph.json` | Source fragments, data evidence and declarations. New LemmaGraph exports include only explicit Theorem, Lemma, Corollary and Conjecture declarations in supported source forms, with original text and line numbers. SourceGraph retains proof text, definitions and equations. |
 | `report.json` | Diagnostics, counts and relations awaiting review |
 | `manifest.json` | Input fingerprint, output inventory and file hashes |
 
@@ -252,7 +252,17 @@ The parser recognises zero-argument environment aliases declared directly by
 form in the fragment. For `\iftrue`, `\iffalse` and `\ifdefined` where a prior
 declaration proves the macro is defined, it selects the decidable branch and
 records a diagnostic. Included files may use those declarations visible at the
-call site.
+call site. Direct preamble includes can also supply literal pairs of opening
+and closing environment aliases to the document and its chapters. This
+includes parameter-free `\def` definitions such as `\def\be{\begin{equation}}`.
+An unmatched prose brace is only ignored for recognized patterns when a
+strict reparse succeeds. A warning points to the original character.
+
+The parser follows two-argument file directives from the `import` package,
+including starred forms. For example, `\subimport*{chapter/}{part}` looks for
+`chapter/part.tex` relative to the containing file first. Source positions
+refer to the included file. Use literal paths inside the project. Dynamic
+paths produce diagnostics.
 
 The parser does not run TeX or Lean and does not expand arbitrary user macros.
 Conditions it cannot decide statically, repeated includes, include cycles,

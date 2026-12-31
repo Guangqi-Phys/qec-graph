@@ -11,7 +11,7 @@
 > [!NOTE]
 > 检索读取机器 release。个人笔记放在生成的 vault 之外。
 
-非 UTF-8 TeX 支持显式的 Latin-1、Latin-9 和 Windows-1252 声明。也可在工作区配置的 `[encodings]` 中用归档 SHA-256 作键、受支持的编码名称作值，再运行 `rebuild`。原始归档保持原样。来源读取会标明 UTF-8 派生文本，并给出原始字节范围。
+非 UTF-8 TeX 支持显式的 Latin-1、Latin-2、Latin-9、Windows-1252、Mac Roman、GBK、Big5 和 Shift-JIS 声明。非 UTF-8 投影必须能逐字节还原原件。GBK、Big5 和 Shift-JIS 会记录双字节字符的位置，以便准确定位原始字节。也可在工作区配置的 `[encodings]` 中用归档 SHA-256 作键、受支持的编码名称作值，再运行 `rebuild`。原始归档保持原样。来源读取会标明 UTF-8 派生文本，并给出原始字节范围。
 
 ## 本页目录
 
@@ -38,7 +38,7 @@ qec-graph validate
 
 ### AI 配置
 
-`init` 会写入 `[ai]` 表和 OpenAI、Anthropic、OpenRouter、Claude Code 的接入点。
+`init` 会写入 `[ai]` 表和 OpenAI、Anthropic、OpenRouter、Claude Code、Codex 的接入点。
 默认选中 OpenRouter，模型为 `deepseek/deepseek-v4.1-flash-1017`；`api_key` 留空，
 由用户填写，或设置 `OPENROUTER_API_KEY` 环境变量。凭据可用后，`sync` 可以规范化
 多个 TeX 根文档、恢复符合条件的解析失败并抽取语义提案。
@@ -93,6 +93,35 @@ skill、审核边界与升级行为见[研究思路抽取流程](data-and-search
 
 Claude Code provider 使用 bare 模式，禁用工具、MCP 和会话持久化。
 通过 `ANTHROPIC_API_KEY` 配置凭据。
+
+#### Codex CLI
+
+用 `codex login status` 检查本机登录状态。接入器使用保存在文件中的 Codex 登录会话，已用
+Codex CLI 0.180.0 测试。修改 `qecgraph.toml` 中已有的配置表，仅在缺失时添加接入点表。
+
+```toml
+[ai]
+provider = "codex"
+model = "gpt-6.2-sol"
+enabled = true
+extract_proposals = true
+allow_source_upload = false
+
+[ai.providers.codex]
+kind = "cli"
+command = "codex"
+```
+
+`command` 也可以填 Codex 的绝对路径。确认允许发送原文证据后，将 `allow_source_upload`
+设为 `true`。用 `qec-graph ai test` 测试连接，测试请求使用合成内容。接入器在空目录中以
+只读、临时模式运行 [`codex exec`](https://developers.openai.com/codex/noninteractive/)，
+显式指定模型。检测到工具调用或返回的模型名不符时拒收结果。CLI 未返回模型名时，记录的是请求的模型。
+输出仍需通过结构和证据校验。调用失败时不会切换到其他接入点。
+
+只需处理一篇时，在控制台打开主库论文详情。命令行 `sync` 也会处理收件箱和其他待抽取的论文。
+已通过校验的历史提案保留原始模型归属。CLI 可能不返回费用，可通过请求次数限制用量。
+
+#### 待处理任务
 
 结构发布提交后，失败的 AI 抽取仍保留为待处理。下次 `sync` 从归档重试失败的 skill。
 关闭 AI 时，重建仍会校验并复用哈希绑定的归一化映射。多个候选入口需要显式入口

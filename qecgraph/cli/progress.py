@@ -15,6 +15,9 @@ from ..core.progress import ProgressEvent
 
 # Explicit descriptions cover the entire dispatch table, including aliases.
 ACTIVITIES = {
+    'query-datagraph': 'Reading DataGraph evidence',
+    'query-algebragraph': 'Reading AlgebraGraph evidence',
+    'ai-implement': 'Resolving algorithm implementations',
     'split': 'Extracting source fragments', 'context': 'Reading evidence context',
     'query-software': 'Filtering software records',
     'init': 'Preparing workspace configuration', 'sync': 'Opening workspace',

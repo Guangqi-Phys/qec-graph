@@ -323,6 +323,8 @@ parser diagnostic，不是数学环。
 | `states/<release>.json` | `schema`、`format_version=2`、`workspace_id`、`works`、`versions` | [Registry schema](../../qecgraph/validators/schemas/registry.schema.json)；只接受当前工作区格式 |
 | `materials[archive_sha256]` | `archive_sha256`、`status`、`processing_completed`；完成项还绑定 source version、snapshot、tree、entrypoint、work；`original_names`、配置指纹及诊断保留来源 | Registry schema 与 workspace 校验；AI/诊断深层信封仍用各自校验器 |
 | `research/` | `id`、`revision`、`kind`、`data`、证据；state 保存登记的修订哈希 | [Research schema](../../qecgraph/validators/schemas/research.schema.json) |
+| `datagraph/` | 按来源版本保存原文提及、码关联、观测值和实现出处 | 注册表绑定规则版本、来源快照和内容哈希 |
+| `implementations/` | 待审核的 Python 实现、测试和限制，或证据不足的原因 | 绑定算法、模型、技能、引文和快照，单独记录执行状态 |
 | `ai/proposals/` | Skill 与版本、来源快照、输出及请求来源 | Skill schema 和引文校验 |
 | `retrieval/` | JSON 描述向量块的模型和范围，向量使用按哈希寻址的 float32 文件 | BM25 独立检索原文。可选索引不可用时标记 `stale` |
 | `source_snapshots/` | Store manifest、原始字节、graph 及派生 views | [Graph schema](../../qecgraph/validators/schemas/graph.schema.json) 与 store 完整性检查；完整 store 和单体 JSON 仍限制规模 |
@@ -368,7 +370,7 @@ definitions、subject 和 evidence。两者可以多对多；相似文本或参�
 
 ### 5.4 离线来源准备
 
-**状态：已实现先编译的离线材料准备工具；尚未接入 workspace 发布或科研抽取。**
+**状态：编译优先准备离线运行。工作区 sync 可消费经校验的材料包。**
 
 材料合同来自 [Human.md](Human.md)：保留全文、数学内容、作者结构、图表及其条件、
 引用、附件和精确原文访问。准备不生成 QEC 记录、定理判断、证明依赖、九问答案或模型请求。
@@ -613,23 +615,61 @@ python tools/extract_prepared.py build/prepared/paper --out build/extracted/pape
 | --- | --- |
 | `input` | 固定材料 manifest、源树、entry 和映射哈希，保留准备规则版本、状态和能力。目录输入的包哈希为 null。 |
 | `source` | 字面元数据候选、目录、有序来源单元、文件和附件清单、引用、覆盖及诊断。partial 材料有可用证据时也会交付，并保留原状态。 |
-| `source.units` | entry 范围、语法节点或派生范围 ID、精确 TeX 及有序来源片段。公式、环境、图注和表格单元保留作者结构。参数元组保存字面值和 candidate 状态。 |
-| `semantic` | 显式选择的技能结果。缺少键表示未请求。成功项是 proposed 提议并携带核验后的原文定位。证据不足、预算超限或模型响应失败分别标记。 |
+| `source.units` | 准备后的 entry 范围、稳定节点或范围 ID、`entry.tex` 的精确片段。公式、环境、图注和表格单元保留作者结构。参数元组保存字面值和 candidate 状态。 |
+| `semantic` | 显式选择的技能结果。缺少键表示未请求。成功项是 proposed 提议并携带核验后的准备稿定位。证据不足、预算超限或模型响应失败分别标记。 |
 
-程序以准备好的文档语法为准，使用 `entry.tex` 的 Unicode codepoint 范围。
-来源片段分别定位原文件或经验证的字节投影，投影保留其覆盖的原始字节范围。
+后续阶段以经验证的 `entry.tex` 和 `content.json` 为准，来源片段使用 `entry.tex` 的 Unicode
+codepoint 范围。原文件映射和可逆字节投影保留为准备验收证据。
 表格单元范围和字面引用目标沿用准备阶段语义。复核时重新核对输入绑定、程序结果及提议引证。
+当前提取规则为 `prepared-extract-v2`。旧版提取 JSON 可由已验证材料重建。
 
 默认执行离线程序提取。显式传入 `--skill` 时可以选择 `extract_theorems`、
 `extract_assumptions`、`extract_data` 或 `extract_thoughts`。`--workspace` 提供
 已启用提议和允许上传的配置。`--section` 接收目录节点 ID，可把请求限定到某一节。
-程序从活动原文生成编号证据，把引用映回原文件。沿用 §15 的技能 schema、预算、
+程序从准备稿的活动范围生成编号证据，引用绑定到准备后的 entry。沿用 §15 的技能 schema、预算、
 原文校验和纠错限制。验收的模型结果作为 proposed 交付，供后续证据审核。
 
-从新交付格式接入工作区发布是独立阶段。先绑定登记的来源版本，让阅读和检索 handle
-保留完整来源片段。再按各自的证据和审核状态暂存类型化记录或提议。按 §7 发布，
-用同一固定 release 核对 MCP 与九问渲染。当前离线入口产出提取文件，机器发布验证和
-科学验收沿用 §16.8。[交接评审](../reviews/review-2026-11-18-prepared-extraction/01-contract-gap-and-rollout.zh-CN.md)
+工作区发布通过 `sync --prepared DIRECTORY` 或 `inputs/` 中的准备材料目录读取同一份经校验的包。
+完整材料归档在 `archive/prepared/<manifest-sha256>/`。同步用 `entry.tex` 和准备整理出的书目
+构建来源快照，提取文件和原文映射作为验收工件保留。原始包字节保留作归档证据。
+每个发布的准备来源绑定材料 manifest。
+仅投递原始包仍可直接导入。重建已登记的准备材料时复用归档材料。
+Ready 材料发布完整来源，partial 材料保留状态并可发布可用证据。替换失败保留之前的来源绑定。
+CLI、MCP 和九问渲染读取固定机器版本。科学验收沿用 §16.8。
+
+### 5.6 自动构建 DataGraph 和 AlgebraGraph
+
+直接导入和预处理导入在发布时都会生成一份额外投影。写入端读取已登记的源文件，
+校验 UTF-8 哈希，保留准确的字符区间与行号。预处理材料使用 `entry.tex`。
+系统从支持的英文句式与字面记号识别码族、参数、阈值和逻辑错误观测、
+码距、译码和电路优化方法。每次出现都有自己的 ID。不同位置的提及可以共享英文名称。
+单凭参数元组无法确定跨论文的码身份。
+
+写入端根据明确的实验限定词和对应码的原文位置建立关联，分别记录实际使用
+（`used_with`）和明确声明的适用性（`applies_to`）。依据不足时适用性保持未知。
+目录包含启发式方法，不能据此推断距离保证。表格、隐含关系、未支持的宏和
+少见名称可能漏检。投影属于候选。精确码和性能查询仍要求带证据的规范研究记录。
+工作区 DataGraph 实体视图只涵盖码实例、错误模型与硬件。明确的身份与保守规范化的
+名称可将跨论文的原文提及归在同一实体下。仅有参数的码提及和一般码族不进入该
+视图。AlgebraGraph 提供码距、译码与电路优化方法。底层 `datagraph` 产物
+保留证据，分别标明 AI 抽取、显式记录和独立复现。
+
+已有格式 2 工作区执行 `sync` 时会补建 `datagraph-v5` 投影，保留归档原文、
+旧发布和审核证据。读取端检查发布绑定，不会现场抽取或调用模型。原有的
+DataGraph 方法或实现查询路由到 AlgebraGraph。性能查询和 legacy 视图可用于
+读取历史证据。投影损坏时阻止发布。读者重新连接后才能切换发布。
+
+实现绑定到名称、方法类别和来源快照。明确归属的原文代码块优先于外部链接。
+引用可以指向 URL 或唯一的参考文献目标，尚不能说明代码可访问或有效。
+来源有歧义时需先确定归属。两个随包的独立复现只适用于
+[绑定记录](../../qecgraph/reproductions/README.md)中指定的论文版本和输入范围。
+
+显式写命令 `ai implement` 仅对未发现实现的方法调用版本化的 `implement_qec`
+技能。需要启用 AI 并明确允许来源上传。模型只接收从登记快照截取的有限原文，
+原文始终作为不可信数据。客户端校验 JSON、准确引文、Python 语法、函数定义
+和测试断言。信息不足时保留无法复现的原因。代码和测试作为不可信文本保存，
+状态为 `execution=not_run`。发布前写入端在锁内重新核对配置与版本。
+导入和查询均不会执行论文代码。
 
 ## 6. 审核、证据和查询资格
 
@@ -744,6 +784,26 @@ CLI 按名词分组（`workspace`、`query`、`review`、`mcp`、`human`、`soft
 
 类型化 JSON envelope（`ok/data` 或 `error/code/message/details/scope`）在适用处由
 Python、CLI 和 MCP 共享。MCP protocol errors 和 business-query errors 保持可区分。
+
+### 8.4 本地浏览器控制台
+
+`python -m qecgraph.console` 启动仅监听本机回环接口的 HTTP 服务。服务检查
+请求的本机主机名和来源，API 调用需要当前进程生成的会话令牌。写入请求接收
+有体积上限的 JSON，由单个导入 worker 执行。浏览 API 使用登记 ID 和预定义
+数据集查询，采集通过显式任务计划启动。
+
+可写主库复用工作区写锁、原件归档和发布事务。可另行配置只读参考机器目录。
+测试清单独立登记源包、字节数和 SHA-256。导入所选测试包时验证字节，
+并在主库归档副本。两个库共用固定发布的 `WorkspaceSession` 读路径。控制台为
+每个数据集缓存会话，所选发布改变时替换会话。检索和详情保留来源与审核状态。
+
+`.qecgraph/console/` 下的 SQLite 任务账本记录 UTC 提交时间窗口、分页位置、
+每包结果和版本 ID。arXiv 客户端检查分页顺序和完整性，worker 拆分过大的
+时间窗口。单分钟结果超过 API 限制时显式失败。每次确认运行限制处理
+1–100 篇。暂停后按已登记进度继续，服务重启后也可恢复。只有对应范围的
+增量任务完成且无失败或部分完成的包时，才推进检查点。账本区分已归档但仍待
+解决解析问题的包与已发布可读正文。采集和导入不调用模型。
+[控制台使用流程](../user/advanced-usage.zh-CN.md#使用本地浏览器控制台)
 
 ---
 
@@ -962,7 +1022,7 @@ Provider 在 `qecgraph.toml` 中选择（OpenAI、Anthropic、OpenRouter 或本�
 [Guangqi 保留的需求](Human.md)。原始总结保存在 Git 历史中，它是工程输入，
 不是功能已经实现的证据。沿用现有工作区、ID、Schema、审核流程和 CLI。
 
-### 16.1 研究问题与四种图视图
+### 16.1 研究问题与五种图视图
 
 服务保留全部登记来源，同时组织 QEC 假设、定义、定理、构造、矩阵、距离声明、
 syndrome 电路、噪声（包括 idle/loss）、decoder、硬件保真度与实验表现。
@@ -970,14 +1030,27 @@ syndrome 电路、噪声（包括 idle/loss）、decoder、硬件保真度与实
 
 | 视图 | 内容 | 边界 |
 |---|---|---|
-| SourceGraph | 文档、章节、顺序、来源区间、引用、版本 | 引用不等于证明或支持某个具体结论 |
-| LemmaGraph | 定义、假设、陈述、证明与类型化依赖 | 作者声明、候选、审核与形式化依赖分开 |
-| DataGraph | 码、呈现、距离、电路、噪声、decoder、实验与软件 | 同文出现不代表属于同一实验 |
+| SourceGraph | 定义、公式、证明等原文，以及文档层级、来源区间、引用和版本 | 引用不等于证明或支持某个具体结论 |
+| LemmaGraph | 原文明确声明的定理、引理、推论与猜想，附原文和行号 | 来源抽取和数学验证各有独立证据 |
+| DataGraph | 码实例、错误模型与硬件，按身份汇集跨论文的原文提及 | 单凭参数元组无法确定码身份 |
+| AlgebraGraph | 码距、译码和电路优化方法、适用性及实现证据 | 论文报告的方法和实现保留各自的证据状态 |
 | ThoughtsGraph | 问题、动机、方法/结果、直觉、假设、结论、开放问题、反直觉发现、支线结论 | 作者陈述与解读分开，绑定确切来源证据 |
 
-四种图共享身份与来源，不是四个独立数据库。抽取快照仍保留 source/lemma/data
-三个命名投影；ThoughtsGraph 由版本化 `research_thought` 记录、类型化查询和生成页面
+五种图共享来源版本与对象身份。抽取快照仍保留 source/lemma/data
+三个命名投影。
+
+ThoughtsGraph 由版本化 `research_thought` 记录、类型化查询和生成页面
 实现，当前不会另行输出 `thoughtsgraph.json` 快照。来源区间将这些记录连接回论文原文。
+
+#### LemmaGraph 契约
+
+控制台和新导出的 `lemmagraph.json` 使用同一声明投影。每个条目必须来自受支持的
+TeX 环境或手排形式，且原文明确声明为 Theorem、Lemma、Corollary 或 Conjecture。
+条目绑定陈述原文和来源行号。编号搜索匹配原文明示的标题。收录覆盖取决于原文写法。
+
+收录不要求有证明或经过验证。正文中的一般提及和仅由 AI 提议的内容不收录。定义、假设、
+证明文字与公式作为上下文保留在 SourceGraph 中。完整抽取图及研究记录仍可描述证明关系和
+依赖，分别保留作者声明、候选、人工审核和形式化状态。历史快照保持原样。
 
 #### ThoughtsGraph 契约
 
@@ -1058,7 +1131,7 @@ machine release 中同一个哈希绑定的 `extract_thoughts` 包。Sync 先发
 
 ### 16.4 少量稳定接口与任务上下文
 
-MCP 服务与 `query-tool` 默认提供八个 research 工具。本地 CLI 按相同的固定 release
+MCP 服务与 `query-tool` 默认使用 research profile。本地 CLI 按相同的固定 release
 提供专项图导航与软件查询。通用 MCP profile 共用读取核心。
 
 | 研究工具 | 职责 |
@@ -1069,6 +1142,8 @@ MCP 服务与 `query-tool` 默认提供八个 research 工具。本地 CLI 按�
 | `qec_get_context` | 为定理、性能、构造、思路组装有界上下文 |
 | `qec_query_codes` | 枚举精确码/参数/距离条件 |
 | `qec_query_performance` | 枚举绑定实验的报告点 |
+| `qec_query_datagraph` | 查询码、噪声模型与硬件实体及其原文提及 |
+| `qec_query_algebragraph` | 查询码距、译码与电路优化方法及来源或实现证据 |
 | `qec_trace` | 按证据/状态过滤的有界类型化关系 |
 | `qec_status` | 来源登记、处理状态、记录/字段/检索覆盖 |
 

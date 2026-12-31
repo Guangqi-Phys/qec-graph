@@ -295,7 +295,7 @@ def _validate_roots(document, by_id, length):
         raise ValueError("Unreachable material nodes")
 
 
-def read_material(root: Path, *, expected_manifest_sha256: str | None = None) -> dict:
+def read_material(root: Path, *, expected_manifest_sha256: str | None = None, capture_files=False) -> dict:
     """Read only manifest-listed regular files; never follow links or infer sources."""
     if root.is_symlink() or (root / "manifest.json").is_symlink():
         raise ValueError("Linked material root or manifest")
@@ -319,6 +319,7 @@ def read_material(root: Path, *, expected_manifest_sha256: str | None = None) ->
     check = _validate(evidence, entry)
     engine_log = files.get("build/logs/engine-version.log", b"").splitlines()
     return {
+        **({"files": files} if capture_files else {}),
         "manifest": manifest,
         "document": evidence["content.json"],
         "entry_tex": entry,

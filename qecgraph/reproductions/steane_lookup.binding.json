@@ -1,0 +1,77 @@
+{
+  "format": "qecgraph.paper-reproduction/1",
+  "kind": "decoder",
+  "name": "Steane single-fault lookup",
+  "title": "Quantum error correction and fault tolerance: A comprehensive tutorial",
+  "original_package_name": "2605.29137v1",
+  "release_id": "d3a8b42f9eccb2e87d1ed305d8c925dd1e54f18fe6806faf142e19f6aabcad45",
+  "source_version_id": "source:local:63ecd658e47cb136049f5b9af85733e64151ecb8dc4d0980154376ada9094dc9",
+  "snapshot_id": "f94ed60d083fe5006b42a3231c3403ad2fd88d1e32c74016d7612b8e7e83a67b",
+  "coordinate_system": "unicode_codepoints_half_open; lines_1based_inclusive",
+  "implementation": {
+    "kind": "independent_reproduction",
+    "path": "qecgraph/reproductions/steane_lookup.py",
+    "sha256": "dea5688cf818e0b9ebf0af3313da8f4411785c1c368c81fba3db820fdfbd4e45",
+    "entrypoint": "qecgraph.reproductions.steane_lookup:recover"
+  },
+  "original_implementation": {
+    "status": "not_found_in_registered_source",
+    "scope": "Executable listing for this exact small example in the inspected registered evidence."
+  },
+  "evidence": [
+    {
+      "role": "checks_and_conventions",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 407267,
+      "char_end": 409786,
+      "line_start": 6219,
+      "line_end": 6258,
+      "original": {
+        "path": "chapters/decoders/decoders.tex",
+        "byte_start": 5873,
+        "byte_end": 8392
+      }
+    },
+    {
+      "role": "lookup_and_worked_example",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 413168,
+      "char_end": 415322,
+      "line_start": 6293,
+      "line_end": 6320,
+      "original": {
+        "path": "chapters/decoders/decoders.tex",
+        "byte_start": 11774,
+        "byte_end": 13928
+      }
+    },
+    {
+      "role": "scope",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 416042,
+      "char_end": 416667,
+      "line_start": 6342,
+      "line_end": 6342,
+      "original": {
+        "path": "chapters/decoders/decoders.tex",
+        "byte_start": 14648,
+        "byte_end": 15273
+      }
+    }
+  ],
+  "scope": {
+    "code": "Seven-qubit Steane CSS code",
+    "input": "Ideal three-bit X and Z error syndromes, in the order of the published checks."
+  },
+  "limitations": [
+    "At most one physical Pauli fault. Two faults may share a syndrome with a single fault.",
+    "The source includes a commented pseudocode sketch. This example uses the active text and worked example."
+  ],
+  "source_map": {
+    "asset_path": "_qecgraph_prepared/source-map.json",
+    "sha256": "24699afe6d48060ff839e5f0cc50388df799bbf46e6e82f27fb516f89c9f47db"
+  }
+}

@@ -24,6 +24,41 @@ _SUPPLEMENT = re.compile(
 _COMMENT = re.compile(r'(?<!\\)%[^\r\n]*')
 _MACRO = re.compile(r'\\([A-Za-z@]+)\*?')
 _SIMILARITY = 0.8
+_AMS_STYLE = re.compile(r'(?m)^[ \t]*\\documentstyle\s*\{\s*amsppt\s*\}')
+_AMS_DOCUMENT = re.compile(r'(?m)^[ \t]*\\(?:document|endtopmatter)\b')
+_AMS_END = re.compile(r'(?m)^[ \t]*\\enddocument\b')
+_PLAIN_PREAMBLE = re.compile(r'(?m)^[ \t]*\\(?:magnification\s*=|input\s+plain(?:\.tex)?\b)')
+_PLAIN_END = re.compile(r'(\\(?:bye|end))\s*\Z')
+_PLAIN_FORCED_END = re.compile(r'(?m)^[ \t]*\\vfill[ \t]*\\eject[ \t]*(\\end)[ \t]*(?=\r?$)')
+_LATEX_STRUCTURE = re.compile(r'\\(?:documentclass|documentstyle|begin)\s*[\[{]')
+
+
+def literal_entry_view(text: str) -> str:
+    """Keep coordinates but mask declarations, comments, and conditional text."""
+    from .assembly import condition_regions, mask_comments_and_definitions
+
+    inactive, uncertain = condition_regions(text)
+    result = mask_comments_and_definitions(text)
+    for start, end in sorted(inactive + uncertain, reverse=True):
+        result = result[:start] + ' ' * (end - start) + result[end:]
+    return result
+
+
+def legacy_document(text: str) -> tuple[str, tuple[int, int]] | None:
+    """Recognize an AMS-TeX or Plain TeX document and its terminal command."""
+    if not (_AMS_STYLE.search(text) or _PLAIN_PREAMBLE.search(text)):
+        return None
+    text = literal_entry_view(text)
+    if (style := _AMS_STYLE.search(text)) and (begin := _AMS_DOCUMENT.search(text, style.end())):
+        if end := _AMS_END.search(text, begin.end()):
+            return 'ams_tex', end.span()
+    if preamble := _PLAIN_PREAMBLE.search(text):
+        for terminal in (_PLAIN_FORCED_END, _PLAIN_END):
+            if end := terminal.search(text, preamble.end()):
+                prefix = text[:end.start()]
+                if not _LATEX_STRUCTURE.search(prefix) and prefix.count('{') == prefix.count('}'):
+                    return 'plain_tex', end.span(1)
+    return None
 
 
 def _without_comments(text: str) -> str:

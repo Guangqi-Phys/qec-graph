@@ -98,6 +98,17 @@ class SourcePackageTests(unittest.TestCase):
         raw = tar_bytes({'main.TeX': TEX, 'README.txt': TEX, '.tex': TEX})
         self.assertEqual(unpack(raw).entrypoints(), ['main.TeX'])
 
+    def test_legacy_doc_extension_requires_a_complete_literal_tex_document(self):
+        complete = TEX.replace(b'\\documentclass', b'\\documentstyle')
+        raw = tar_bytes({'paper.DOC': complete,
+                         'incomplete.doc': complete.replace(b'\\end{document}', b''),
+                         'binary.doc': b'\xd0\xcf\x11\xe0' + complete,
+                         'embedded-control.doc': b'\0' + complete,
+                         'hidden.doc': b'\\iffalse\n' + complete + b'\\fi\n'})
+        self.assertEqual(unpack(raw).entrypoints(), ['paper.DOC'])
+        self.assertEqual(unpack(tar_bytes({'first.doc': complete, 'second.tex': TEX})).entrypoints(),
+                         ['first.doc', 'second.tex'])
+
     def test_tar_extensions_preserve_long_names_and_reject_oversized_metadata(self):
         name = 'n' * 128 + '.tex'
         for format in (tarfile.PAX_FORMAT, tarfile.GNU_FORMAT):
@@ -165,6 +176,25 @@ class SourcePackageTests(unittest.TestCase):
             with self.subTest(expected=expected), self.assertRaises(PackageError) as error:
                 unpack(raw)
             self.assertEqual(error.exception.status, expected)
+
+    def test_legacy_tar_padding_must_copy_the_previous_record_exactly(self):
+        source = TEX + b'x' * tarfile.RECORDSIZE
+        raw = tar_bytes({'main.tex': source}, format=tarfile.USTAR_FORMAT)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as archive:
+            member, = list(archive)
+            marker = archive.offset
+        padding = marker + 2 * tarfile.BLOCKSIZE
+        record = tarfile.RECORDSIZE
+        legacy = raw[:padding] + raw[padding - record:-record]
+        self.assertEqual(len(legacy), len(raw))
+        self.assertNotEqual(legacy, raw)
+        for candidate in (legacy, gzip.compress(legacy)):
+            self.assertEqual(unpack(candidate).files, {'main.tex': source})
+        for broken in (legacy[:-1] + b'y', legacy[:-tarfile.BLOCKSIZE],
+                       legacy[:marker + tarfile.BLOCKSIZE], legacy[:member.offset_data + member.size - 1]):
+            with self.subTest(length=len(broken)), self.assertRaises(PackageError) as error:
+                unpack(gzip.compress(broken))
+            self.assertEqual(error.exception.status, 'damaged_archive')
 
     def test_oversized_standalone_tex_is_rejected_before_decoding(self):
         for package in (TEX, gzip.compress(TEX)):

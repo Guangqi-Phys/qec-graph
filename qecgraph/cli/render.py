@@ -7,7 +7,7 @@ import sys
 from .. import __version__
 from ..core.progress import hide
 from .errors import QecError, UsageError
-from .progress import CommandProgress
+from .progress import CommandProgress, clean
 
 
 def _input_problem(row):
@@ -29,13 +29,19 @@ def _input_problem(row):
     return f'{name}: {problem}' if name else problem
 
 
+def _sync_plan(result):
+    if 'prepared' in result:
+        return f"{len(result['prepared'])} prepared material bundles"
+    return f"{len(result['inputs'])} inbox files, {result['pending_claims']} pending claims"
+
+
 def workspace_summary(action, result, code):
     if result['status'] == 'already_initialized':
         return 'workspace already initialized', code
     if result['status'] == 'initialized':
         return 'edit [ai] in qecgraph.toml, put packages in inputs/, and run qec-graph sync', code
     if result['status'] == 'planned':
-        return f"{len(result['inputs'])} inbox files, {result['pending_claims']} pending claims", code
+        return _sync_plan(result), code
     if action == 'validate':
         if not code:
             return '', 0
@@ -106,3 +112,54 @@ def report_error(error: QecError, command: str | None, *, json_mode: bool,
         # commands without requesting the versioned CLI envelope.
         print_json({'error': str(error)}, compact=True, stream=sys.stderr)
     return error.exit_code
+
+
+def print_domain_graph(data):
+    """A compact terminal comparison. JSON carries exact IDs and the complete evidence."""
+    def labels(values):
+        return ', '.join(map(clean, values)) or 'unknown'
+
+    summary = data['summary']
+    graph_name = {'data': 'DataGraph', 'algebra': 'AlgebraGraph', 'legacy': 'Legacy performance'}[data['graph']]
+    print(f"{graph_name} | Release {data['knowledge_snapshot']} | {summary['occurrences']} occurrences | "
+          f"{summary['source_versions']} source versions | {data['unindexed_versions']} unindexed | "
+          f"{data['outdated_versions']} outdated")
+    if data['graph'] == 'data':
+        print('Kind  |  Entity  |  Occurrences  |  Versions')
+        for row in data['results']:
+            print('  |  '.join(map(clean, (row['kind'], row['name'], row['occurrences'], row['source_versions']))))
+            if data['view'] == 'compare':
+                _print_comparison_evidence(row, labels)
+    else:
+        _print_method_comparison(data, labels)
+    if data['truncated']:
+        print(f"More results available with --offset {data['continuation']}")
+    print(data['semantics'])
+
+
+def _print_method_comparison(data, labels):
+    print('Kind  |  Method / label  |  Mentions  |  Other records  |  Versions  |  Applies to  |  Used with  |  Implementation')
+    for row in data['results']:
+        implementations = row.get('implementations_by_paper_version', {})
+        mentions = row['by_origin'].get('source_rules', 0)
+        print('  |  '.join(map(clean, (row['kind'], row['name'], mentions, row['occurrences'] - mentions, row['source_versions'],
+                                     labels(row.get('applicable_to', [])), labels(row.get('used_with', [])),
+                                     labels([f'{k} ({v})' for k, v in implementations.items()])))))
+        if data['view'] == 'compare':
+            _print_comparison_evidence(row, labels)
+            for claim in row['distance_claims']:
+                print('    Distance claim: ' + clean(claim))
+            if row['omitted_distance_claims']:
+                print(f"    {row['omitted_distance_claims']} further distance claims available in the evidence view")
+
+
+def _print_comparison_evidence(row, labels):
+    print('    Evidence: ' + labels(row['examples']))
+    if row.get('conditions'):
+        print('    Conditions: ' + labels(row['conditions']))
+    for point in row['observations']:
+        fields = ('metric', 'value_relation', 'value', 'value_unit', 'conditions', 'id')
+        reported = ' '.join(str(point[k]) for k in fields if point.get(k) is not None)
+        print('    ' + clean(reported))
+    if row['omitted_observations']:
+        print(f"    {row['omitted_observations']} further observations available in the evidence view")

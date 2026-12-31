@@ -8,6 +8,7 @@ HANDLERS = {
     'ai-status': ai.status,
     'ai-config': ai.config,
     'ai-proposals': ai.proposals,
+    'ai-implement': ai.implement,
     'doctor': workspace.doctor,
     'snapshot': workspace.snapshots,
     'inputs': workspace.inputs,
@@ -31,4 +32,6 @@ HANDLERS = {
     'codes': query.research_query,
     'query-performance': query.research_query,
     'query-software': query.research_query,
+    'query-datagraph': query.domain_graph,
+    'query-algebragraph': query.domain_graph,
 }

@@ -36,7 +36,11 @@ python tools/extract_prepared.py build/prepared/paper --out build/extracted/pape
 不调用模型、不生成科研记录。参见[准备层边界与产物](docs/design/DESIGN.zh-CN.md#54-离线来源准备)。
 提取命令读取已验证的 v20 材料，交付带原文定位的结构、引用及字面候选，也可按需生成语义提议。
 [从固定准备材料提取](docs/design/DESIGN.zh-CN.md#55-从固定准备材料提取)
-下方工作区命令仍采用现有的导入与抽取行为。
+在已初始化的工作区中运行
+`qec-graph sync --workspace /path/to/workspace --prepared build/prepared/paper`
+即可发布。可重复使用 `--prepared`，也可把材料目录放入 `inputs/` 后运行 `sync`。
+经校验的 `entry.tex` 和准备后的结构提供提取、检索、引文和渲染的正文及坐标。
+原文映射随准备验收证据保留。重建复用归档材料。仅含原始包的收件箱仍可按下方流程直接导入。
 
 在一个空目录中运行，或只保留 `inputs/`。有其他条目时 `init` 会在写入前停止。
 
@@ -55,7 +59,7 @@ qec-graph validate
 ```
 
 `init` 不抽取、不调用 AI，只准备收件箱和配置；导入由 `qec-graph sync` 执行。
-普通包由本地解析器处理。默认禁止上传源码；显式启用上传并配置 API key 后，
+普通包由本地解析器处理。默认禁止上传源码。显式启用上传并配置接入点后，
 可对符合条件的解析失败和多入口歧义使用 AI，并执行语义提案抽取。
 设置 `extract_proposals = false` 可跳过抽取 skill。`max_batch_requests` 限制整批
 任务、重试和并发包的请求次数；`max_batch_cost_usd` 累计已报告费用，缺价和在途
@@ -67,6 +71,24 @@ qec-graph validate
 vault 打开，按 `YYYY/MM/` 浏览每篇论文的 `一作姓_文章前两个词_thoughts.md`，
 包含九个问题、AI 回答和主题标签。
 [笔记布局和文件归属](docs/user/workspace.zh-CN.md#obsidian-和机器访问隔离)
+
+## 本地浏览器控制台
+
+安装 Python 包后，从源码检出目录启动控制台，即可使用随仓库提供的样例清单。
+macOS 上也可以双击 [tools/console.command](tools/console.command) 打开本地页面。
+如果已有 `~/Workspace/QEC-database/.qecgraph/reference`，启动器会同时加载该只读快照。
+
+```sh
+python -m qecgraph.console
+```
+
+主库默认位于 `~/Workspace/QEC-database`。打开[本地控制台](http://127.0.0.1:8765/)。可以检索论文和五类图谱、查看原文证据，
+也可以手动更新 arXiv 或按年补录。导入全程无需 AI。独立测试集保持单独登记，
+勾选测试包后可显式导入副本到主库。使用 `--reference` 和 `--reference-release`
+可查看单独的只读机器发布。[控制台选项和任务恢复](docs/user/advanced-usage.zh-CN.md#使用本地浏览器控制台)
+
+[配置 Codex GPT-6.2 Sol](docs/user/workspace.zh-CN.md#codex-cli) 后，在主库打开论文，点击「运行 AI 提取」。
+确认后只发送这一篇的原文证据，在「任务记录」中查看结果。
 
 ## AI 抽取
 
@@ -83,6 +105,7 @@ AI 是可选能力。选定原始入口后先运行本地解析器。符合条�
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
 | OpenRouter | `openai_compatible` | `OPENROUTER_API_KEY` |
 | Claude Code | `cli` | bare 模式下的 `ANTHROPIC_API_KEY` |
+| Codex | `cli` | Codex CLI 已保存在文件中的登录会话 |
 
 默认接入点为 OpenRouter，模型为 `deepseek/deepseek-v4.1-flash-1017`，提案抽取默认开启。
 生成的 `api_key` 留空，由用户填写，或设置 `OPENROUTER_API_KEY` 环境变量。
@@ -120,20 +143,28 @@ qec-graph sync
 
 ## 工作流程
 
-### 四种图视图
+### 五种图视图
 
-QEC Graph 从四个相互关联的视角组织同一套来源和记录：
+QEC Graph 从五个相互关联的视角组织同一套来源和记录：
 
 | 视图 | 帮助理解什么 |
 |---|---|
-| SourceGraph | 原文位置、文档层级、上下文与精确来源版本 |
-| LemmaGraph | 定义、假设、陈述、证明文字及其依赖状态 |
-| DataGraph | 一个结果对应的码、矩阵、电路、噪声、decoder 和实验条件 |
+| SourceGraph | 定义、公式、证明等原文，以及文档层级和精确来源位置 |
+| LemmaGraph | 原文明确声明的定理、引理、推论与猜想，附原文和行号 |
+| DataGraph | 码实例、错误模型与硬件，在身份可确定时汇集跨论文的原文提及 |
+| AlgebraGraph | 论文报告的码距、译码和电路优化方法及其适用性与实现证据 |
 | ThoughtsGraph | 论文的问题、动机、方法、直觉、假设、结论、开放问题、反直觉发现和支线结果 |
 
+在控制台打开 LemmaGraph，选择“猜想”，可逐条查看原文与行号。收录不要求论文附有证明。
+[声明检索与收录范围](docs/user/data-and-search.zh-CN.md#五种图如何配合)
+
+运行 `qec-graph query algebragraph --workspace . --kind decoder --view stats`
+查看论文报告的方法及实现覆盖。授权上传来源后，`qec-graph ai implement` 可以为所选方法起草代码和测试。
+[AlgebraGraph 查询与实现证据](docs/user/data-and-search.zh-CN.md#探索-algebragraph)
+
 ThoughtsGraph 使用带原文引用的 `research_thought` 记录和类型化关系。
-作者陈述与整理者解读分开，AI 输出保持 proposed。四种图共享身份与来源证据。
-详见[图的分工与思路查询](docs/user/data-and-search.zh-CN.md#四种图如何配合)。
+作者陈述与整理者解读分开，AI 输出保持 proposed。五种图共享身份与来源证据。
+详见[图的分工与思路查询](docs/user/data-and-search.zh-CN.md#五种图如何配合)。
 
 ### 发布流水线
 
@@ -166,7 +197,7 @@ release 保持可读。人类笔记永不作为知识输入。
 | 研究模型 | `qecgraph.research` 记录、类型化记录与关系、字段证据、显式 unknown/conflict 状态 |
 | 审核证据 | 显式记录修订和哈希绑定，查询默认排除失效证据 |
 | 查询 | 精确过滤、有界上下文、依赖/影响遍历、code/performance/software 查询 |
-| MCP | 8 个研究工具或 2 个通用 search/fetch 工具。支持已登记资源、预算与每会话固定 release |
+| MCP | 研究工具或 2 个通用 search/fetch 工具。支持已登记资源、预算与每会话固定 release |
 | 知识检索 | 完整原文/章节/目录读取、可选本地或外部 embedding、混合搜索、任务上下文与覆盖报告 |
 | AI 辅助 | 可选 provider 配置、多 TeX 根的来源映射规范化、定理/假设/数据/思路提议 |
 | 人类视图 | 每篇论文一份 Obsidian thoughts 笔记，包含主题标签、书目信息和九问 |
@@ -180,7 +211,8 @@ release 保持可读。人类笔记永不作为知识输入。
 | 来源抽取 | `pylatexenc==2.10`、来源保真区间、include/resource 解析、显式 diagnostics、内容校验的增量 AST cache |
 | 研究记录 | `qecgraph.research` kinds，例如 `quantum_code`、`check_matrix`、`distance_estimate`、`performance_curve`、`experiment` 和 `software_usage` |
 | 审核与证据 | `proposal` / `review` envelope、字段级证据、reviewed dependency closure；stale/unbound 默认排除 |
-| 读取查询 | `search`、`show`、`deps`、`impact`、`context`、`codes`、`performance`、`software`；SQLite/FTS5 加确定性 fallback |
+| 读取查询 | `search`、`show`、`deps`、`impact`、`context`、`codes`、`performance`、`datagraph`、`algebragraph`、`software`。SQLite/FTS5 检索提供确定性回退。 |
+| 浏览器控制台 | 本机图谱检索、原文证据与可恢复的 arXiv 导入队列 |
 | MCP 服务 | 本地 stdio JSON-RPC `2025-06-18`、只读工具、source resources、每调用 budget、不接受路径或 shell 参数 |
 | 人类视图 | 确定性的 `human/YYYY/MM/*_thoughts.md`、逐文件原子写、过时笔记清理、`human_stale` 恢复 |
 | AI 层 | provider 适配、schema 校验 client、版本化 skills、来源映射规范化、可审核 proposal |
@@ -213,7 +245,7 @@ qec-graph mcp serve --machine "$PWD/machine"
 
 ### 读取工具
 
-Workspace MCP 默认提供八个 `research` 工具，包括 `qec_list_papers`。
+Workspace MCP 默认使用 `research` profile，包括 `qec_list_papers`。
 `--profile compatible` 提供通用 `search`/`fetch`，使用已登记的公开引用 URL。
 完整原文读取、向量配置和任务上下文示例见[知识查询](docs/user/data-and-search.zh-CN.md#文档阅读-profiles)。
 
@@ -222,6 +254,8 @@ Workspace MCP 默认提供八个 `research` 工具，包括 `qec_list_papers`。
 | 论文与原文 | `qec_list_papers`、`qec_search`、`qec_fetch` |
 | 上下文和关系 | `qec_get_context`、`qec_trace` |
 | 精确查询和状态 | `qec_query_codes`、`qec_query_performance`、`qec_status` |
+| DataGraph 发现 | `qec_query_datagraph` |
+| AlgebraGraph 发现 | `qec_query_algebragraph` |
 
 结果说明发布范围、来源及截断状态。原文位置使用 Unicode 代码点半开区间。
 
@@ -310,7 +344,7 @@ opencode mcp list
 | 运行最短示例 | [快速开始](docs/user/quickstart.zh-CN.md) |
 | 配置工作区、归档或 Obsidian | [工作区说明](docs/user/workspace.zh-CN.md) |
 | 搜索记录、码或性能点 | [数据与检索](docs/user/data-and-search.zh-CN.md) |
-| 理解四种图并阅读研究思路 | [图的分工与 ThoughtsGraph](docs/user/data-and-search.zh-CN.md#四种图如何配合) |
+| 理解五种图并阅读研究思路 | [图的分工与 ThoughtsGraph](docs/user/data-and-search.zh-CN.md#五种图如何配合) |
 | 查命令、退出码或发布检查 | [进阶用法](docs/user/advanced-usage.zh-CN.md) |
 | 理解身份、证据和发布 | [系统设计](docs/design/DESIGN.zh-CN.md) |
 | 浏览文档索引 | [docs/README.zh-CN.md](docs/README.zh-CN.md) |

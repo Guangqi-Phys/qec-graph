@@ -98,7 +98,7 @@ _GROUPS = {
     'query': ('Search and trace evidence in a fixed scope', {
         'search': 'search', 'show': 'show', 'deps': 'deps', 'impact': 'impact',
         'context': 'context', 'codes': 'codes', 'performance': 'query-performance',
-        'software': 'query-software',
+        'software': 'query-software', 'datagraph': 'query-datagraph', 'algebragraph': 'query-algebragraph',
     }),
     'mcp': ('Configure or serve read-only MCP tools', {
         'serve': 'serve-mcp', 'config': 'mcp-config',
@@ -106,6 +106,7 @@ _GROUPS = {
     'human': ('Render human-readable views', {'build': 'human-build'}),
     'ai': ('Configure and test optional AI providers', {
         'test': 'ai-test', 'status': 'ai-status', 'config': 'ai-config', 'proposals': 'ai-proposals',
+        'implement': 'ai-implement',
     }),
     'software': ('Manage the software directory', {
         'import-seed': 'software-import-seed', 'coverage': 'software-coverage',
@@ -140,7 +141,47 @@ def _add_input_actions(parser, add_action):
             cmd.add_argument('name', help='Exact inbox file name')
 
 
+def _add_graph_query(add, command, description, kinds, *, compatibility=False):
+    from ..domain.data_query import IMPLEMENTATIONS, VIEWS
+    cmd = add(command, help=description)
+    _add_research_scope(cmd)
+    kind_help = 'Filter the type of mention or record'
+    if compatibility:
+        kind_help += '; algorithm kinds select AlgebraGraph, performance selects legacy observations'
+        cmd.add_argument('--legacy', action='store_true', help='Query legacy performance observations')
+        cmd.add_argument('--mention-limit', type=int, help='Maximum mentions per DataGraph evidence row (1–100, default: 5)')
+        cmd.add_argument('--mention-offset', type=int, help='Offset into DataGraph evidence mentions (default: 0)')
+    cmd.add_argument('--kind', choices=kinds, help=kind_help)
+    cmd.add_argument('--view', choices=VIEWS, help='Choose evidence, aggregated statistics or comparison (default: list)')
+    cmd.add_argument('--query', help='Search names, aliases, identifiers and code labels')
+    cmd.add_argument('--name', dest='names', action='append', help='Exact label to include (repeat to compare)')
+    cmd.add_argument('--code', help='Require this exact associated code label')
+    cmd.add_argument('--relation', choices=('applies_to', 'used_with'), help='Filter explicit applicability or use')
+    cmd.add_argument('--identifier', help='Entity, occurrence, research record or paper-specific method ID')
+    cmd.add_argument('--source-version-id', help='Limit results to one registered source version')
+    cmd.add_argument('--implementation', choices=IMPLEMENTATIONS, help='Filter by implementation status')
+    for field in 'nkd':
+        cmd.add_argument('--' + field, type=int, help=f'Exact reported {field} value, with no evidence promotion')
+
+
+def _add_implementation(add):
+    cmd = add('ai-implement', help='Prefer paper implementations or draft code and tests from cited QEC evidence')
+    cmd.add_argument('--workspace', required=True, help='Path to the writable QEC workspace')
+    choice = cmd.add_mutually_exclusive_group(required=True)
+    choice.add_argument('--method-id', help='Exact paper-specific method from query algebragraph')
+    choice.add_argument('--all', action='store_true', help='Process pending methods, within the configured AI budget')
+    cmd.add_argument('--limit', type=int, help='Maximum pending methods to process')
+    cmd.add_argument('--dry-run', action='store_true', help='List implementation decisions without AI calls or writes')
+
+
 def _register_commands(add):
+    from ..domain.data_query import ALGEBRA_KINDS, DATA_KINDS
+
+    _add_graph_query(add, 'query-datagraph', 'Explore codes, noise models and hardware',
+                     (*DATA_KINDS, *ALGEBRA_KINDS, 'performance'), compatibility=True)
+    _add_graph_query(add, 'query-algebragraph', 'Explore distance, decoding and circuit optimization methods',
+                     ALGEBRA_KINDS)
+    _add_implementation(add)
     add('version', help='Show the installed QEC Graph version')
     help_command = add('help', help='Show help for a specific command')
     help_command.add_argument('topic', nargs='*', metavar='command',
@@ -165,6 +206,8 @@ def _register_commands(add):
         if action == 'sync':
             workspace.add_argument('--dry-run', action='store_true',
                 help='Report pending work without importing packages')
+            workspace.add_argument('--prepared', action='append', default=[], metavar='DIRECTORY',
+                help='Import a verified preparation bundle instead of scanning inputs/ (repeatable)')
         if action == 'rebuild':
             workspace.add_argument('--include-inputs', action='store_true',
                 help='Ingest new inbox files as well as replaying the archive')

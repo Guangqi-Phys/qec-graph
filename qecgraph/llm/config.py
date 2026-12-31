@@ -33,6 +33,10 @@ DEFAULT_PROVIDERS = {
         'api_key_env': 'ANTHROPIC_API_KEY',
         'args': ['-p', '--output-format', 'json'],
     },
+    'codex': {
+        'kind': 'cli',
+        'command': 'codex',
+    },
 }
 
 
@@ -58,6 +62,22 @@ class ProviderConfig:
         if self.api_key_env:
             return environ.get(self.api_key_env) or None
         return None
+
+    def _validate_codex(self) -> None:
+        command = Path(self.command or '')
+        if self.name != 'codex':
+            if self.kind == 'cli' and command.name == 'codex':
+                raise AIConfigError('the Codex CLI requires [ai.providers.codex]')
+            return
+        if self.kind != 'cli':
+            raise AIConfigError('[ai.providers.codex].kind must be "cli"')
+        if self.command != 'codex' and not (command.is_absolute() and command.name == 'codex'):
+            raise AIConfigError('[ai.providers.codex].command must be "codex" or an absolute path to codex')
+        if self.args:
+            raise AIConfigError('[ai.providers.codex].args must be empty')
+        if any(value is not None for value in
+               (self.api_key, self.api_key_env, self.base_url, self.reasoning_effort)):
+            raise AIConfigError('[ai.providers.codex] only supports kind, command, and empty args')
 
 
 @dataclass(frozen=True)
@@ -90,6 +110,7 @@ class AIConfig:
         if not self.model.strip():
             raise AIConfigError('[ai].model is empty; set the provider model ID')
         provider = self.selected
+        provider._validate_codex()
         if provider.kind == 'cli':
             if not provider.command:
                 raise AIConfigError(f'[ai.providers.{self.provider}].command is empty')
@@ -102,6 +123,8 @@ class AIConfig:
 def _provider_table(name, raw):
     if not isinstance(raw, dict):
         raise AIConfigError(f'[ai.providers.{name}] must be a table')
+    if name == 'codex' and raw.keys() - {'kind', 'command', 'args'}:
+        raise AIConfigError('[ai.providers.codex] only supports kind, command, and empty args')
     defaults = DEFAULT_PROVIDERS.get(name, {})
     value = {**defaults, **raw}
     kind = value.get('kind')
@@ -121,10 +144,12 @@ def _provider_table(name, raw):
     if effort is not None and (not isinstance(effort, str) or kind not in {'openai', 'openai_compatible'} or
                               effort not in {'none', 'minimal', 'low', 'medium', 'high'}):
         raise AIConfigError(f'[ai.providers.{name}].reasoning_effort is unsupported')
-    return ProviderConfig(name=name, kind=kind, base_url=value.get('base_url'),
-                          api_key=value.get('api_key') or None,
-                          api_key_env=value.get('api_key_env') or None,
-                          command=value.get('command'), args=tuple(args), reasoning_effort=effort)
+    provider = ProviderConfig(name=name, kind=kind, base_url=value.get('base_url'),
+                              api_key=value.get('api_key') or None,
+                              api_key_env=value.get('api_key_env') or None,
+                              command=value.get('command'), args=tuple(args), reasoning_effort=effort)
+    provider._validate_codex()
+    return provider
 
 
 def load_ai_config(root, environ: Mapping[str, str] | None = None) -> AIConfig:
@@ -142,15 +167,21 @@ def load_ai_config(root, environ: Mapping[str, str] | None = None) -> AIConfig:
     if not isinstance(providers_raw, dict) or not providers_raw:
         raise AIConfigError('[ai.providers] is missing')
     providers = {name: _provider_table(name, value) for name, value in providers_raw.items()}
-    enabled = raw.get('enabled', True)
-    model = raw.get('model', DEFAULT_MODEL)
-    if not isinstance(enabled, bool):
-        raise AIConfigError('[ai].enabled must be a boolean')
-    if not isinstance(model, str):
-        raise AIConfigError('[ai].model must be a string')
+    def flag(name, default):
+        value = raw.get(name, default)
+        if not isinstance(value, bool):
+            raise AIConfigError(f'[ai].{name} must be a boolean')
+        return value
+
+    enabled = flag('enabled', True)
     provider = raw.get('provider', DEFAULT_PROVIDER)
     if not isinstance(provider, str) or not provider:
         raise AIConfigError('[ai].provider must be a nonempty string')
+    if provider == 'codex' and 'model' not in raw:
+        raise AIConfigError('[ai].model is required for Codex')
+    model = raw.get('model', DEFAULT_MODEL)
+    if not isinstance(model, str):
+        raise AIConfigError('[ai].model must be a string')
     def number(name, default, minimum, *, integer=False):
         value = raw.get(name, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < minimum:
@@ -170,12 +201,6 @@ def load_ai_config(root, environ: Mapping[str, str] | None = None) -> AIConfig:
     }
     if parsed['max_parallel_packages'] > 16:
         raise AIConfigError('[ai].max_parallel_packages must be at most 16')
-    def flag(name, default):
-        value = raw.get(name, default)
-        if not isinstance(value, bool):
-            raise AIConfigError(f'[ai].{name} must be a boolean')
-        return value
-
     return AIConfig(enabled=enabled, provider=provider, model=model,
                     timeout_seconds=float(parsed['timeout_seconds']),
                     max_retries=parsed['max_retries'], max_cost_usd=float(parsed['max_cost_usd']),
@@ -243,4 +268,10 @@ command = "claude"
 api_key_env = "ANTHROPIC_API_KEY"
 api_key = ""
 args = ["-p", "--output-format", "json"]
+
+# Uses the configured Codex CLI session.
+# Set provider = "codex" and model = "gpt-6.2-sol" in [ai] to select GPT-6.2 Sol.
+[ai.providers.codex]
+kind = "cli"
+command = "codex"
 '''

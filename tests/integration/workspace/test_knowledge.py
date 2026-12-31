@@ -96,6 +96,87 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(card['arxiv_id'], paper['arxiv_id'])
         self.assertIsNone(card['link'])
 
+    def test_legacy_arxiv_filenames_recover_version_for_lookup_only(self):
+        from qecgraph.source.metadata import arxiv_identity
+
+        identifier = 'quant-ph/9605021v1'
+        name = 'quant-ph_9605021v1.gz'
+        self.assertEqual(arxiv_identity(None, [name, 'arXiv-quant-ph_9605021v1.tex.gz']),
+                         (identifier, 'archive_filename', [identifier]))
+        self.assertEqual(arxiv_identity(None, ['cs.DS_0012017v1.tar.gz'])[0], 'cs.DS/0012017v1')
+        self.assertEqual(arxiv_identity(None, [name, 'cond-mat_9612126v2.tar.gz'])[:2], (None, None))
+        for invalid in ('quant-ph_9605021v0.gz', 'quant-ph_9600001v1.tex', 'quant-ph_9701000v1.zip',
+                        'prefix_quant-ph_9605021v1.tex', 'quant-ph_9610001v2.gz.txt', 'quant-ph_0801001v1.tex'):
+            self.assertEqual(arxiv_identity(None, [invalid]), (None, None, []))
+        (self.root / 'inputs/quant-ph_9605021v1.tex').write_text(TEXT + '% legacy submission\n')
+        self.ws.sync()
+        self.session = WorkspaceSession(self.ws.registry.root, profile='research')
+        [paper] = self.invoke('qec_list_papers', {'query': identifier})['results']
+        self.assertEqual(paper['arxiv_id'], identifier)
+        self.assertEqual(paper['arxiv_id_source'], 'archive_filename')
+        card = self.invoke('qec_fetch', {'identifier': paper['id'], 'view': 'card'})
+        self.assertIsNone(card['link'])
+
+    def _ingest_arxiv_submission(self, source):
+        name = 'quant-ph_9605021v1.tex'
+        submission = {'id': 'quant-ph/9605021v1', 'title': 'Archived Polarization Study',
+                      'authors': ['Evelyn Example'], 'published': '1996-05-03T09:00:00+00:00',
+                      'updated': '1996-05-03T09:00:00+00:00'}
+        self.ws.ingest_raw([(name, source.encode('utf-8'))], arxiv_submissions={name: submission})
+        self.session = WorkspaceSession(self.ws.registry.root, profile='research')
+        return submission
+
+    def test_arxiv_submission_fills_missing_fields_and_is_searchable(self):
+        submission = self._ingest_arxiv_submission(TEXT + '% no title or author\n')
+        [match] = self.invoke('qec_list_papers', {'query': submission['title'], 'detail': 'full'})['results']
+        self.assertEqual(match['arxiv_submitted_at'], submission['published'])
+        self.assertEqual(match['arxiv_title'], submission['title'])
+        self.assertEqual(match['authors'], submission['authors'])
+        card = self.invoke('qec_fetch', {'identifier': match['id'], 'view': 'card'})
+        self.assertEqual(card['arxiv_submitted_at'], submission['published'])
+        [paper] = [p for p in self.session.knowledge.papers.values() if p['arxiv_id'] == submission['id']]
+        self.assertIsNone(paper['published_date'])
+        self.assertIsNone(paper['year'])
+        self.assertEqual(paper['title'], submission['title'])
+        for field in ('title', 'authors', 'arxiv_title', 'arxiv_submitted_at'):
+            self.assertEqual(paper['field_evidence'][field]['status'], 'arxiv_submission')
+            [digest] = paper['field_evidence'][field]['archive_sha256s']
+            self.assertEqual(self.session.state['materials'][digest]['source_version_id'], paper['source_version_id'])
+
+    def test_arxiv_submission_does_not_override_literal_metadata(self):
+        front_matter = r"""\title{Literal Source Study}
+\author{Ada Smith}
+\date{December 12, 2002}
+\begin{document}"""
+        submission = self._ingest_arxiv_submission(TEXT.replace(r'\begin{document}', front_matter))
+        [match] = self.invoke('qec_list_papers', {'query': submission['title']})['results']
+        self.assertEqual(match['title'], 'Literal Source Study')
+        self.assertEqual(match['authors'], ['Ada Smith'])
+        self.assertEqual(match['arxiv_authors'], submission['authors'])
+        [by_author] = self.invoke('qec_list_papers', {'query': 'Evelyn Example'})['results']
+        self.assertEqual(by_author['id'], match['id'])
+        self.assertEqual(by_author['authors'], ['Ada Smith'])
+        self.assertEqual(match['year'], 2002)
+        [paper] = [p for p in self.session.knowledge.papers.values() if p['arxiv_id'] == submission['id']]
+        self.assertEqual(paper['published_date'], '2002-12-12')
+        self.assertEqual(paper['field_evidence']['authors']['status'], 'source_extracted')
+
+    def test_conflicting_submissions_do_not_override_package_fallback(self):
+        submission = self._ingest_arxiv_submission(TEXT + '% conflicting Atom entries\n')
+        [material] = [m for m in self.session.state['materials'].values() if m.get('arxiv_submissions')]
+        other_version = {**submission, 'id': 'quant-ph/9605021v2'}
+        conflicting = {**submission, 'title': 'Conflicting Archive Title'}
+        for entries in ([other_version], [submission, conflicting]):
+            with self.subTest(entries=entries):
+                material['arxiv_submissions'] = entries
+                session = WorkspaceSession(self.ws.registry.root, profile='research',
+                                           _candidate_state=self.session.state)
+                paper = session.knowledge.papers[material['source_version_id']]
+                self.assertEqual(paper['title'], 'quant-ph_9605021v1.tex')
+                self.assertEqual(paper['authors'], [])
+                self.assertNotIn('arxiv_submitted_at', paper)
+                self.assertNotIn('arxiv_title', paper)
+
     def test_human_bytes_do_not_depend_on_unrelated_release_identity(self):
         from qecgraph.render.thoughts import QUESTIONS, render_pages
         original = render_pages(self.session)
@@ -294,18 +375,22 @@ Decoder memory succeeds.
         from qecgraph.cli.parser import _build_parser
         from qecgraph.cli.commands.query import _ai_session
         args = _build_parser()[0].parse_args(['mcp', 'config', '--machine', str(self.ws.registry.root)])
-        self.assertEqual(len(_ai_session(args).tools()), 8)
+        research = {'qec_list_papers', 'qec_search', 'qec_fetch', 'qec_get_context', 'qec_trace',
+                    'qec_query_codes', 'qec_query_performance', 'qec_status',
+                    'qec_query_datagraph', 'qec_query_algebragraph'}
+        self.assertEqual({t['name'] for t in _ai_session(args).tools()}, research)
         args.profile = 'legacy'
         with self.assertRaises(ValueError):
             _ai_session(args)
         compatible = WorkspaceSession(self.ws.registry.root, profile='compatible')
         self.assertEqual({t['name'] for t in compatible.tools()}, {'search', 'fetch'})
         direct = WorkspaceSession(self.ws.registry.root)
-        self.assertEqual(len(direct.tools()), 13)
+        self.assertEqual(len(direct.tools()), 15)
+        self.assertIn('qec_query_algebragraph', {t['name'] for t in direct.tools()})
         for alias in ('qec_find_codes', 'qec_find_performance', 'qec_workspace_status'):
             self.assertEqual(direct.invoke(alias, {})['error']['code'], 'UNKNOWN_TOOL')
             self.assertEqual(self.session.invoke(alias, {})['error']['code'], 'UNKNOWN_TOOL')
-        self.assertEqual(len(self.session.tools()), 8)
+        self.assertEqual({t['name'] for t in self.session.tools()}, research)
         server = MCPServer(compatible)
         server.handle(initialization())
         server.handle({'jsonrpc': '2.0', 'method': 'notifications/initialized'})

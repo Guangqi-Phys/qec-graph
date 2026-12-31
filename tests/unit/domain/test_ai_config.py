@@ -26,7 +26,7 @@ class AIConfigTests(unittest.TestCase):
         self.assertEqual(config.selected.api_key_env, 'OPENROUTER_API_KEY')
         self.assertTrue(all(provider.api_key is None for provider in config.providers.values()))
         self.assertEqual(config.max_parallel_packages, 1)
-        self.assertEqual(sorted(config.providers), ['anthropic', 'claude_code', 'openai', 'openrouter'])
+        self.assertEqual(sorted(config.providers), ['anthropic', 'claude_code', 'codex', 'openai', 'openrouter'])
         with self.assertRaisesRegex(AIConfigError, 'missing API key'):
             config.require_ready(environ={})
 

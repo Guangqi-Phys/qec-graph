@@ -12,7 +12,7 @@ index lists the executable checks. [System design](../design/DESIGN.md)
 > [!NOTE]
 > Search reads the machine release. Keep personal notes outside the rendered vault.
 
-For non-UTF-8 TeX, QEC Graph supports explicit Latin-1, Latin-9 and Windows-1252 declarations. A workspace can also set `[encodings]` with the archive SHA-256 as the key and a supported encoding name as the value, then run `rebuild`. The original archive is preserved. Source reads identify the UTF-8 projection and give exact original byte ranges.
+For non-UTF-8 TeX, QEC Graph supports explicit Latin-1, Latin-2, Latin-9, Windows-1252, Mac Roman, GBK, Big5 and Shift-JIS declarations. Non-UTF-8 text must round-trip to the exact source bytes. For GBK, Big5 and Shift-JIS the registry stores the positions of double-byte characters. A workspace can also set `[encodings]` with the archive SHA-256 as the key and a supported encoding name as the value, then run `rebuild`. The original archive is preserved. Source reads identify the UTF-8 projection and give exact original byte ranges.
 
 ## On this page
 
@@ -40,7 +40,7 @@ qec-graph validate
 ### AI configuration
 
 `init` writes an `[ai]` table and provider blocks for OpenAI, Anthropic,
-OpenRouter and Claude Code. OpenRouter is selected by default with model
+OpenRouter, Claude Code and Codex. OpenRouter is selected by default with model
 `deepseek/deepseek-v4.1-flash-1017`; `api_key` is empty for the user to fill in,
 or set `OPENROUTER_API_KEY`. An available provider can help with multi-root
 normalization, eligible local parser failures and semantic proposal extraction.
@@ -109,6 +109,41 @@ and checks. A second rejection remains pending for a later sync.
 
 The Claude Code provider uses bare mode with tools, MCP and session persistence
 disabled. Configure its credentials through `ANTHROPIC_API_KEY`.
+
+#### Codex CLI
+
+Use `codex login status` to check the local CLI session. The adapter uses a
+file-backed login and was tested with Codex CLI 0.180.0. Edit the existing
+tables in `qecgraph.toml`, adding the provider table if missing.
+
+```toml
+[ai]
+provider = "codex"
+model = "gpt-6.2-sol"
+enabled = true
+extract_proposals = true
+allow_source_upload = false
+
+[ai.providers.codex]
+kind = "cli"
+command = "codex"
+```
+
+An absolute path to the executable also works. Enable `allow_source_upload`
+only when you intend to send source evidence to Codex. Then run `qec-graph ai test`
+for a synthetic probe. The adapter runs an ephemeral, read-only
+[`codex exec` session](https://developers.openai.com/codex/noninteractive/)
+in an empty work directory. It passes the model explicitly, rejects tool events
+and reported model mismatches, and applies the usual schema and evidence checks.
+If the CLI omits model metadata, the recorded name reflects the requested model.
+The adapter never retries through a different provider.
+
+Use the main library's paper details to request the four extraction tasks for
+one paper. The CLI `sync` command can also process the inbox and other pending papers.
+Already valid proposals retain their original attribution. CLI responses can
+omit prices, so use the request budget to bound attempts.
+
+#### Pending work
 
 Failed AI extraction remains pending after the structural release commits. A
 later `sync` retries the failed skills from the archive. Rebuild verifies and

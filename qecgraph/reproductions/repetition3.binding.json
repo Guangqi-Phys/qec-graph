@@ -1,0 +1,109 @@
+{
+  "format": "qecgraph.paper-reproduction/1",
+  "kind": "decoder",
+  "name": "Three-qubit syndrome lookup",
+  "title": "Quantum error correction and fault tolerance: A comprehensive tutorial",
+  "original_package_name": "2605.29137v1",
+  "release_id": "95a65bd90c2ba48bb29e0a4e2ad64819cfd026b5962b3ce11beb288967fd39d4",
+  "source_version_id": "source:local:63ecd658e47cb136049f5b9af85733e64151ecb8dc4d0980154376ada9094dc9",
+  "snapshot_id": "f94ed60d083fe5006b42a3231c3403ad2fd88d1e32c74016d7612b8e7e83a67b",
+  "coordinate_system": "unicode_codepoints_half_open; lines_1based_inclusive",
+  "implementation": {
+    "kind": "independent_reproduction",
+    "path": "qecgraph/reproductions/repetition3.py",
+    "sha256": "4d295ff25413d2540b0c7cdb926ee39c27cc7c26a9583cc5be2fab5c261b8eac",
+    "entrypoint": "qecgraph.reproductions.repetition3:decode"
+  },
+  "original_implementation": {
+    "status": "not_found_in_registered_source",
+    "scope": "Registered source text and assets for this paper version, inspected locally."
+  },
+  "evidence": [
+    {
+      "role": "encoding",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 58037,
+      "char_end": 59566,
+      "line_start": 614,
+      "line_end": 622,
+      "original": {
+        "path": "chapters/fundamentals-of-qec/fundamentals.tex",
+        "byte_start": 14647,
+        "byte_end": 16176
+      }
+    },
+    {
+      "role": "syndrome_lookup_and_recovery",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 61875,
+      "char_end": 64055,
+      "line_start": 645,
+      "line_end": 665,
+      "original": {
+        "path": "chapters/fundamentals-of-qec/fundamentals.tex",
+        "byte_start": 18485,
+        "byte_end": 20665
+      }
+    },
+    {
+      "role": "logical_operators_and_limits",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 64056,
+      "char_end": 66760,
+      "line_start": 667,
+      "line_end": 679,
+      "original": {
+        "path": "chapters/fundamentals-of-qec/fundamentals.tex",
+        "byte_start": 20666,
+        "byte_end": 23370
+      }
+    },
+    {
+      "role": "hadamard_conjugate_code",
+      "path": "entry.tex",
+      "file_sha256": "ffffc210d4b8b8b2c809e73f10517b6965bdc2056dbfa31fc54c10970da74937",
+      "char_start": 68150,
+      "char_end": 69116,
+      "line_start": 689,
+      "line_end": 694,
+      "original": {
+        "path": "chapters/fundamentals-of-qec/fundamentals.tex",
+        "byte_start": 24760,
+        "byte_end": 25726
+      }
+    }
+  ],
+  "scope": {
+    "code": "Three-qubit quantum repetition code",
+    "bit": {
+      "check_order": [
+        "ZZI",
+        "ZIZ",
+        "IZZ"
+      ],
+      "physical_error": "At most one X fault"
+    },
+    "phase": {
+      "check_order": [
+        "XXI",
+        "XIX",
+        "IXX"
+      ],
+      "physical_error": "At most one Z fault"
+    },
+    "measurement": "One ideal round of stabilizer eigenvalues",
+    "recovery": "Pauli string"
+  },
+  "limitations": [
+    "The two modes require different encodings and check operators.",
+    "Multi-qubit faults can share a syndrome with one correctable single-qubit fault.",
+    "The reproduction computes the recovery operation from eigenvalues."
+  ],
+  "source_map": {
+    "asset_path": "_qecgraph_prepared/source-map.json",
+    "sha256": "24699afe6d48060ff839e5f0cc50388df799bbf46e6e82f27fb516f89c9f47db"
+  }
+}

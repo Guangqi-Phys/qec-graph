@@ -41,6 +41,45 @@ def _ai_complete(outcome):
             and not outcome.get('errors'))
 
 
+def _material_counts(materials, proposals):
+    return {
+        'registered': len(materials),
+        'processed': sum(material['processing_completed'] for material in materials.values()),
+        'conflicting': sum(material['source_version_conflict'] for material in materials.values()),
+        'code_mention_proposals': sum(proposal['code_parameters_mentions'] for proposal in proposals.values()),
+    }
+
+
+def _ai_failure_message(detail):
+    detail = detail.casefold()
+    if 'timed out' in detail or 'timeout' in detail:
+        return 'Codex timed out'
+    if 'budget' in detail or 'cost limit' in detail or 'request limit' in detail:
+        return 'AI request budget was exhausted'
+    if 'reported a different model' in detail:
+        return 'Codex did not report the requested model'
+    if 'cli exited' in detail or 'could not run codex cli' in detail or 'login' in detail:
+        return 'Codex CLI failed. Check the installation and login.'
+    if 'schema' in detail or 'invalid json' in detail or 'source reference' in detail:
+        return 'The response failed schema or source evidence validation'
+    if 'registered source' in detail or 'authored source section' in detail:
+        return 'AI could not extract from the registered source'
+    return 'AI extraction did not complete'
+
+
+class _ReleasePinnedProvider:
+    def __init__(self, provider, check):
+        self.provider = provider
+        self.check = check
+
+    def __getattr__(self, name):
+        return getattr(self.provider, name)
+
+    def complete(self, *args, **kwargs):
+        self.check()
+        return self.provider.complete(*args, **kwargs)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -292,38 +331,14 @@ class Workspace:
     @task('Preparing AI source evidence')
     def _extract_ai(self, client, material, previous, limits, version, reusable=(), on_skill_done=None):
         import copy
-        from .llm.artifacts import load_normalization
         from .llm.client import LLMResult
-        from .llm.extract import ExtractionError, ExtractionResult, authored_sections, proposal_payload, validate_source_refs
+        from .llm.extract import ExtractionError, ExtractionResult, proposal_payload, validate_source_refs
         from .llm.redact import redact
         from .llm.review import read_bound_proposal
 
         try:
-            digest = material['archive_sha256']
-            raw = self._archive_bytes(digest)
-            mappings = material.get('encoding_mappings', {})
-            entry_codec = mappings.get(material['entrypoint'], {}).get('encoding')
-            tree = unpack(raw, limits, encoding=entry_codec)
-            if tree.digest != material['source_tree_hash']:
-                raise ValueError('Archived source tree mismatch')
-            if material.get('normalization_id'):
-                normalized, _ = load_normalization(self.registry.root, material, tree=tree)
-            else:
-                normalized = self._ai_original(tree, material['entrypoint'], mappings)
-            # Use the selected entry's registered file closure, not every .tex
-            # in an archive: unrelated manuscripts must not enter the request.
-            graph, _, _ = self.registry._load_verified_source(version)
-            additional = {}
-            for node in graph['nodes']:
-                if node['kind'] != 'source_file' or Path(node['data']['path']).suffix.lower() != '.tex':
-                    continue
-                path = node['data']['path']
-                source = normalized if path == material['entrypoint'] else self._ai_original(
-                    tree, path, mappings)
-                if source.sha256 != node['data']['sha256']:
-                    raise ValueError('AI evidence differs from its registered source')
-                if path != material['entrypoint']:
-                    additional[path] = source
+            graph, snapshot, _ = self.registry._load_verified_source(version)
+            normalized, additional, sections = self._ai_evidence(graph, snapshot, material, limits)
         except (OSError, ValueError, RuntimeError, KeyError):
             with task('Extracting AI content', total=len(AI_EXTRACTION_SKILLS), unit='tasks', retain=True) as failed:
                 failed.outcome('failed', detail='AI extraction could not read its registered source')
@@ -333,7 +348,6 @@ class Workspace:
         failed_skills = {error.get('skill') for error in previous.get('errors', [])}
         completed = {item['skill'] for item in previous.get('written', [])} - failed_skills
         sources = {material['entrypoint']: normalized, **additional}
-        sections = list(authored_sections(graph, sources))
         saved_sections = self._partial_sections(material, previous, failed_skills)
         results, errors = [], []
         evidence = {path: source.sha256 for path, source in sources.items()}
@@ -366,6 +380,9 @@ class Workspace:
                                   prompt_sha256=provenance['prompt_sha256'])
             results.append(ExtractionResult(binding['skill'], data, proposal, ai_result))
             completed.add(binding['skill'])
+        if client is None:
+            # A local refresh can only revalidate existing, source-bound proposals.
+            return results, errors
         labels = dict(zip(AI_EXTRACTION_SKILLS, ('Theorems', 'Assumptions', 'Data', 'Research thoughts')))
         steps = tuple(ProgressStep(skill, label) for skill, label in labels.items())
         with task('Extracting AI content', total=len(steps), unit='tasks', kind='ai_plan', steps=steps, retain=True) as plan:
@@ -404,6 +421,40 @@ class Workspace:
         if errors:
             outcome('partial')
         return results, errors
+
+    def _ai_evidence(self, graph, snapshot, material, limits):
+        from .llm.artifacts import load_normalization
+        from .llm.extract import authored_sections
+        from .workspace_prepared import prepared_ai_source
+
+        if graph.get('prepared'):
+            source, sections = prepared_ai_source(self, graph, snapshot, material)
+            return source, {}, sections
+        digest = material['archive_sha256']
+        raw = self._archive_bytes(digest)
+        mappings = material.get('encoding_mappings', {})
+        entry_codec = mappings.get(material['entrypoint'], {}).get('encoding')
+        tree = unpack(raw, limits, encoding=entry_codec)
+        if tree.digest != material['source_tree_hash']:
+            raise ValueError('Archived source tree mismatch')
+        if material.get('normalization_id'):
+            normalized, _ = load_normalization(self.registry.root, material, tree=tree)
+        else:
+            normalized = self._ai_original(tree, material['entrypoint'], mappings)
+        # Use the selected entry's registered file closure, not every .tex
+        # in an archive: unrelated manuscripts must not enter the request.
+        additional = {}
+        for node in graph['nodes']:
+            if node['kind'] != 'source_file' or Path(node['data']['path']).suffix.lower() != '.tex':
+                continue
+            path = node['data']['path']
+            source = normalized if path == material['entrypoint'] else self._ai_original(
+                tree, path, mappings)
+            if source.sha256 != node['data']['sha256']:
+                raise ValueError('AI evidence differs from its registered source')
+            if path != material['entrypoint']:
+                additional[path] = source
+        return normalized, additional, list(authored_sections(graph, {material['entrypoint']: normalized, **additional}))
 
     @staticmethod
     def _ai_original(tree, path, mappings):
@@ -459,6 +510,22 @@ class Workspace:
                                 'run_id': run_id, 'proposal_sha256': hash_text(canonical(proposal))})
         return {'status': 'pending' if errors else 'complete', 'written': written, 'errors': errors}
 
+    def _refresh_proposals(self, prior, material, limits, version):
+        previous = prior['ai_extraction']
+        bindings = previous.get('written', [])
+        if not bindings:
+            return previous
+        identity = material['source_version_id'], material['source_snapshot_id']
+        reusable = [(binding, prior['source_snapshot_id']) for binding in bindings
+                    if binding.get('proposal_sha256')]
+        results, errors = self._extract_ai(None, material, {}, limits, version, reusable)
+        if errors or len(results) != len(bindings):
+            raise ValueError('Cannot refresh without revalidating all existing source-bound proposals')
+        refreshed = self._stage_ai(identity, {}, results, list(previous.get('errors', [])))
+        if len(refreshed['written']) != len(bindings):
+            raise ValueError('Could not preserve all source-bound proposals during refresh')
+        return refreshed
+
     def _complete_ai(self, client, materials, digests, versions, previous, limits):
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -508,7 +575,10 @@ class Workspace:
                     if previous[identity]['status'] == 'pending':
                         batch.outcome('partial')
 
-    def sync(self, *, dry_run=False, keep_inputs=False, progress=None):
+    def sync(self, *, dry_run=False, keep_inputs=False, progress=None, prepared=()):
+        prepared = prepared or self._prepared_inbox()
+        if prepared:
+            return self._sync_prepared(prepared, dry_run=dry_run, progress=progress)
         if dry_run:
             cfg = self.config()
             return {'status': 'planned', 'inputs': [p.name for p in self._inbox()],
@@ -520,13 +590,194 @@ class Workspace:
         return self._run(self.config(), scan_inputs=True, rebuild=False, keep_inputs=keep_inputs,
                          progress=progress, ai_client=self._ai_client())
 
+    def ingest_raw(self, packages, *, arxiv_submissions=None):
+        """Archive explicit (name, bytes) submissions and publish them offline."""
+        with writer_lock(self.path('.qecgraph')):
+            if not self.path(CONFIG).exists():
+                self.prepare()
+            cfg = self.config()
+            current = self.path('machine/CURRENT.json')
+            if not current.is_file() and self.path('machine/operational/status.json').exists():
+                raise ValueError('Published workspace is missing its release pointer')
+            limits = Limits(**cfg.get('limits', {}))
+            for path in ('archive/blobs/sha256', 'archive/receipts', 'sources', 'machine'):
+                self.path(path).mkdir(parents=True, exist_ok=True)
+            rows, digests = self._archive_submissions(packages, limits.input_bytes)
+            if not digests:
+                return {'release_id': self.registry.read()[1] if current.is_file() else None, 'inputs': rows}
+            metadata = {row['input']: arxiv_submissions[row['input']] for row in rows
+                        if row.get('receipt_id') and row['input'] in (arxiv_submissions or {})}
+            release, materials, warning = self._publish_raw(cfg, digests, limits, arxiv_submissions=metadata)
+            for row in rows:
+                if row.get('receipt_id'):
+                    row.update(materials[row['archive_sha256']], source_registered=True)
+            return {'release_id': release, 'inputs': rows, **({'warning': warning} if warning else {})}
+
+    def reprocess_raw(self, digests, *, refresh=False, arxiv_submissions=None):
+        """Retry failed archives offline. With refresh, also check successful ones for changed rules."""
+        with writer_lock(self.path('.qecgraph')):
+            cfg = self.config()
+            state, release = self.registry.read()
+            materials = state.get('materials', {})
+            requested = set(digests)
+            if not requested or not requested <= materials.keys():
+                raise ValueError('Retry requires registered archive hashes')
+            retry = {key for key in requested if refresh or not materials[key]['processing_completed']}
+            if retry:
+                for key in retry:
+                    self._archive_bytes(key)
+                release, materials, _ = self._publish_raw(cfg, retry, Limits(**cfg.get('limits', {})),
+                                                          arxiv_submissions=arxiv_submissions, refresh=refresh)
+            return release, {key: materials[key] for key in requested}
+
+    def _registered_ai_source(self, digest, expected_release):
+        if not isinstance(digest, str) or not HEX.fullmatch(digest):
+            raise ValueError('AI extraction requires a registered archive SHA-256')
+        if not isinstance(expected_release, str) or not HEX.fullmatch(expected_release):
+            raise ValueError('AI extraction requires a pinned release ID')
+        try:
+            state, release = self.registry.read()
+        except (OSError, ValueError):
+            raise ValueError('The current machine release could not be read') from None
+        if release != expected_release:
+            raise ValueError('The machine release changed. Reload the paper before requesting AI extraction.')
+        material = state.get('materials', {}).get(digest, {})
+        identity = material.get('source_version_id'), material.get('source_snapshot_id')
+        version, snapshot = identity
+        if (not material.get('processing_completed') or not snapshot
+                or state['versions'].get(version, {}).get('snapshot_id') != snapshot):
+            raise ValueError('AI extraction requires a processed archive with an active source snapshot')
+        if material.get('source_version_conflict'):
+            raise ValueError('Resolve the registered source version conflict before AI extraction')
+        return state, material, identity
+
+    def _registered_ai_config(self):
+        from .llm.config import AIConfigError, load_ai_config
+
+        try:
+            cfg = self.config()
+            ai = load_ai_config(self.root)
+        except (OSError, AIConfigError, ManagedDataError):
+            raise ValueError('A valid Codex AI configuration is required') from None
+        raw = cfg.get('ai', {})
+        required = ('codex', 'gpt-6.2-sol')
+        if (raw.get('provider'), raw.get('model')) != required or (ai.provider, ai.model) != required:
+            raise ValueError('AI extraction requires the Codex provider and model gpt-6.2-sol')
+        if raw.get('enabled', True) is not True or not ai.enabled:
+            raise ValueError('Enable [ai].enabled to run AI extraction')
+        upload_flags = (raw.get('allow_source_upload'), raw.get('extract_proposals', True),
+                        ai.allow_source_upload, ai.extract_proposals)
+        if not all(flag is True for flag in upload_flags):
+            raise ValueError('Enable [ai].allow_source_upload and [ai].extract_proposals to run AI extraction')
+        try:
+            ai.require_ready()
+        except AIConfigError:
+            raise ValueError('A valid Codex CLI provider configuration is required') from None
+        return cfg, ai
+
+    def _current_ai_release(self):
+        from .core.transactions import read_pointer
+        from .registry import CURRENT_FORMAT
+
+        release = read_pointer(self.registry.root / 'CURRENT.json', CURRENT_FORMAT).get('revision')
+        if not isinstance(release, str) or not HEX.fullmatch(release):
+            raise ValueError('Invalid machine release')
+        return release
+
+    def extract_registered_ai(self, digest, *, expected_release):
+        """Extract semantic proposals for one processed archive in the current release."""
+        from .llm.client import LLMClient
+        from .workspace_publication import publish_semantic
+
+        state, material, identity = self._registered_ai_source(digest, expected_release)
+        cfg, ai = self._registered_ai_config()
+
+        def check_pin():
+            try:
+                observed = self._current_ai_release(), self.config()
+            except (OSError, ValueError):
+                raise ValueError('The machine release or workspace configuration could not be verified') from None
+            if observed != (expected_release, cfg):
+                raise ValueError('The machine release or workspace configuration changed during AI extraction')
+
+        check_pin()
+        client = LLMClient(ai, cache_dir=self.path('.qecgraph/ai-cache'))
+        client.provider = _ReleasePinnedProvider(client.provider, check_pin)
+        try:
+            previous = self._current_ai_outcome(material)
+        except (OSError, ValueError):
+            raise ValueError('The registered AI proposals could not be verified') from None
+
+        release = expected_release
+        ai_results = {identity: previous}
+        try:
+            check_pin()
+            release, warning = publish_semantic(self, cfg, release, state['materials'], (digest,), ai_results,
+                                                Limits(**cfg.get('limits', {})), client, rebuild=False)
+            if warning:
+                warning = ('The workspace changed or another writer is active. '
+                           'Reload the paper before retrying AI extraction.')
+        except (OSError, ValueError, RuntimeError):
+            warning = 'AI extraction results could not be published'
+
+        result = previous if warning else ai_results[identity]
+        if not warning and release != expected_release:
+            counts = _material_counts(state['materials'], state.get('generated_research', {}))
+            if self._update_operational_status(release, counts):
+                warning = 'AI proposals were published but the operational status could not be updated'
+        return self._registered_ai_report(release, result, previous, warning)
+
+    def _registered_ai_report(self, release, result, previous, warning):
+        try:
+            current = self._current_ai_release()
+        except (OSError, ValueError):
+            current = release
+            warning = 'The current machine release could not be verified after AI extraction'
+        if current != release:
+            warning = 'The machine release changed during AI extraction. Reload the paper to check the results.'
+            result = previous
+        failed = {error.get('skill') for error in result.get('errors', [])}
+        completed = {item['skill'] for item in result.get('written', []) if item.get('proposal_sha256')} - failed
+        errors = []
+        for error in result.get('errors', []):
+            skill = error.get('skill')
+            reason = _ai_failure_message(error.get('error', ''))
+            errors.append(f'{skill}: {reason}' if skill in AI_EXTRACTION_SKILLS else reason)
+        if warning:
+            errors.append(warning)
+        return {'release_id': current, 'status': 'complete' if not warning and _ai_complete(result) else 'partial',
+                'completed': len(completed), 'total': len(AI_EXTRACTION_SKILLS), 'errors': list(dict.fromkeys(errors))}
+
+    def _publish_raw(self, cfg, digests, limits, *, arxiv_submissions=None, refresh=False):
+        _, release, materials, proposals, _ = self._publish_archive(
+            cfg, digests, limits, rebuild=False, update=lambda _, message: phase(message),
+            arxiv_submissions=arxiv_submissions, refresh=refresh)
+        counts = _material_counts(materials, proposals)
+        return release, materials, self._update_operational_status(release, counts)
+
+    def _sync_prepared(self, paths, *, dry_run, progress):
+        cfg = self.config()
+        if dry_run:
+            return {'status': 'planned', 'prepared': [str(path) for path in paths], 'pending_claims': 0}
+        return self._run(cfg, scan_inputs=False, rebuild=False, keep_inputs=True,
+                         progress=progress, ai_client=self._ai_client(),
+                         prepared_paths=paths)
+
+    def _prepared_inbox(self):
+        inputs = self.path('inputs')
+        if not inputs.is_dir():
+            return ()
+        return tuple(path for path in sorted(inputs.iterdir()) if not path.name.startswith('.')
+                     and not path.is_symlink() and path.is_dir() and (path / 'manifest.json').is_file())
+
     def rebuild(self, *, include_inputs=False, keep_inputs=False, progress=None):
         cfg = self.config()
         before = None
         ai_client = self._ai_client()
         if include_inputs:
-            before = self._run(cfg, scan_inputs=True, rebuild=False, keep_inputs=keep_inputs, progress=progress,
-                               ai_client=ai_client)
+            prepared = self._prepared_inbox()
+            before = self._run(cfg, scan_inputs=not prepared, rebuild=False, keep_inputs=keep_inputs,
+                               progress=progress, ai_client=ai_client, prepared_paths=prepared)
         result = self._run(cfg, scan_inputs=False, rebuild=True, keep_inputs=True, progress=progress,
                            ai_client=ai_client)
         if before is not None:
@@ -653,10 +904,45 @@ class Workspace:
                 os.replace(temporary, blob)
         finally:
             Path(temporary).unlink(missing_ok=True)
-        receipt = {'id': job.name, 'archive_sha256': digest, 'size_bytes': size,
-                   'original_name': meta['name'], 'claimed_at': meta['claimed_at']}
-        immutable_json(self.path('archive/receipts/' + job.name + '.json'), receipt)
+        self._write_archive_receipt(job.name, meta, digest, size)
         return digest
+
+    def _write_archive_receipt(self, receipt_id, meta, digest, size):
+        receipt = {'id': receipt_id, 'archive_sha256': digest, 'size_bytes': size,
+                   'original_name': meta['name'], 'claimed_at': meta['claimed_at']}
+        immutable_json(self.path('archive/receipts/' + receipt_id + '.json'), receipt)
+
+    def _archive_submissions(self, packages, limit):
+        rows, digests = [], set()
+        pending = None
+        for name, raw in packages:
+            row = {'input': name, 'input_consumed': False}
+            rows.append(row)
+            try:
+                _inbox_name(name)
+                if not isinstance(raw, bytes) or len(raw) > limit:
+                    raise ValueError('Expected original source bytes within the input limit')
+                digest = hashlib.sha256(raw).hexdigest()
+                row['archive_sha256'] = digest
+                blob = self.path('archive/blobs/sha256/' + digest)
+                if not blob.exists():
+                    atomic_bytes(blob, raw)
+                elif _hash_regular(blob, limit) != digest:
+                    raise ValueError('Archived blob does not match submitted input')
+                elif digest not in digests and pending is None:
+                    # A failed release may have committed the bytes and receipt already.
+                    # Reuse only exact, unpublished submissions. A new filename still
+                    # carries new provenance, even if its bytes are identical.
+                    pending = self._unpublished_receipts()
+                receipt_id = pending.pop((digest, name, len(raw)), None) if pending else None
+                if receipt_id is None:
+                    receipt_id = uuid.uuid4().hex
+                    self._write_archive_receipt(receipt_id, {'name': name, 'claimed_at': now()}, digest, len(raw))
+                digests.add(digest)
+                row['receipt_id'] = receipt_id
+            except (OSError, ValueError) as exc:
+                row.update(status='archive_failed', reason=str(exc).replace(str(self.root), '<workspace>'))
+        return rows, digests
 
     def _archive_bytes(self, digest):
         raw = _read_regular(self.path('archive/blobs/sha256/' + digest), 128 << 20)
@@ -760,6 +1046,8 @@ class Workspace:
                             return self._keep_prior(result, prior)
                     else:
                         result.update(status='needs_entrypoint', entrypoint_candidates=candidates)
+                        if not candidates:
+                            result['reason'] = 'No readable TeX document entry was found in the source package.'
                         return self._keep_prior(result, prior)
             source_id = 'source:local:' + hash_text(canonical([tree_hash, work_id, upstream]))
             build_key = (source_id, entry, normalization and normalization['normalization_sha256'])
@@ -785,6 +1073,8 @@ class Workspace:
 
                         extraction = ingest(project / entry, 'source-' + source_id.rsplit(':', 1)[-1],
                                             temporary / 'store', project_root=project, strict=True,
+                                            _allow_non_tex_entry=(Path(entry).suffix.lower() != '.tex'
+                                                                  and entry in extract_tree.entrypoints()),
                                             _tool_identity=tool_identity,
                                             _recover_source=recover if normalization is None else None)
                         if not extraction.get('published'):
@@ -837,6 +1127,11 @@ class Workspace:
                 return version
         return None
 
+    def _legacy_projections(self, state, materials, fingerprint):
+        return {(version['id'], row['entrypoint'], row.get('normalization_sha256')): version
+                for row in materials.values() if not row.get('preparation')
+                and (version := self._matching_extraction(state, row, fingerprint(row))) is not None}
+
     @task('Archiving inbox packages', retain=True)
     def _archive_inbox(self, limit, keep_inputs):
         claims, rows = [], []
@@ -869,9 +1164,7 @@ class Workspace:
                 digests.add(digest)
         return digests
 
-    def _archived_names(self):
-        """Snapshot receipt filenames for views without using them as source IDs."""
-        names = {}
+    def _archive_receipts(self):
         for path in self.path('archive/receipts').iterdir():
             if JOB.fullmatch(path.stem) and path.suffix == '.json':
                 receipt = read_json(self.path('archive/receipts/' + path.name))
@@ -882,7 +1175,30 @@ class Workspace:
                         or not isinstance(name, str) or not name or name in {'.', '..'}
                         or '\x00' in name or Path(name).name != name):
                     raise ValueError('Invalid archive receipt filename binding')
-                names.setdefault(digest, set()).add(name)
+                yield path.stem, receipt
+
+    def _unpublished_receipts(self):
+        published = {}
+        if self.path('machine/CURRENT.json').is_file():
+            state, _ = self.registry.read(verify=False)
+            published = state.get('materials', {})
+        pending = {}
+        for identifier, receipt in self._archive_receipts():
+            digest = receipt['archive_sha256']
+            if (digest in published or receipt.get('id') != identifier
+                    or type(receipt.get('size_bytes')) is not int
+                    or self.path('inputs/.processing/' + identifier).exists()):
+                continue
+            key = digest, receipt['original_name'], receipt['size_bytes']
+            if key not in pending or identifier < pending[key]:
+                pending[key] = identifier
+        return pending
+
+    def _archived_names(self):
+        """Snapshot receipt filenames for views without using them as source IDs."""
+        names = {}
+        for _, receipt in self._archive_receipts():
+            names.setdefault(receipt['archive_sha256'], set()).add(receipt['original_name'])
         return {digest: sorted(values) for digest, values in names.items()}
 
     def _finish_claims(self, claims, materials, release, limit, keep_inputs):
@@ -946,8 +1262,10 @@ class Workspace:
                 yield {'code': 'normalization_invalid', 'archive_sha256': digest, 'severity': 'error',
                        'message': str(exc)}
 
-    def _publish_archive(self, cfg, digests, limits, *, rebuild, update, ai_client=None):
+    def _publish_archive(self, cfg, digests, limits, *, rebuild, update, ai_client=None,
+                         arxiv_submissions=None, refresh=False):
         from .domain.ai_records import stage_ai_records
+        from .workspace_prepared import PROJECTION_VERSION, selected_preparation, stage_prepared
 
         package_count = len(digests)
         package_stage = 'Checking archive packages' if rebuild else 'Checking inbox packages'
@@ -956,6 +1274,7 @@ class Workspace:
             check_machine_tree(self.registry.root)
             state, old = self.registry._state_and_revision(cfg['workspace_id'])
             materials = state.setdefault('materials', {})
+            selections = {digest: selected_preparation(self, digest, materials.get(digest)) for digest in digests}
             tool_identity = extraction_tool_identity() if digests else None
             def fingerprint(material):
                 tree = material.get('source_tree_hash')
@@ -965,49 +1284,76 @@ class Workspace:
                     'entrypoint': cfg.get('entrypoints', {}).get(tree),
                     **({'encoding': codec} if (codec := cfg.get('encodings', {}).get(material.get('archive_sha256'))) else {}),
                     'source': cfg.get('sources', {}).get(tree, {}),
+                    **({'preparation': [PROJECTION_VERSION, selection['material_sha256']]} if
+                       (selection := selections.get(material.get('archive_sha256'))) else {}),
                 }))
+            from .domain.datagraph import RULE_VERSION as datagraph_version, stage_graph
             proposal_map = state.setdefault('generated_research', {})
             manifest_hashes, verified_spans, staged_proposals = {}, {}, {}
 
             def needs_proposals(version):
                 active = proposal_map.get(version['id'])
                 return (not active or active['source_snapshot_id'] != version['snapshot_id']
-                        or active['processor'] != PROCESSOR)
+                        or active['processor'] != PROCESSOR
+                        or active.get('datagraph', {}).get('processor') != datagraph_version)
 
             def generate(graph, snapshot, version):
                 verified_spans[snapshot, version['snapshot_id']] = source_span_index(graph)
-                return proposals(graph, version)
+                return proposals(graph, version), stage_graph(self.registry.root, graph, snapshot, version)
 
-            reused = {}
+            reused = self._legacy_projections(state, materials, fingerprint) if digests else {}
             ai_results = {(material.get('source_version_id'), material.get('source_snapshot_id')):
                           (self._current_ai_outcome(material)
                            if ai_client is not None and ai_client.config.extract_proposals else material['ai_extraction'])
                           for material in materials.values() if material.get('ai_extraction')}
-            if digests:
-                for prior in materials.values():
-                    version = self._matching_extraction(state, prior, fingerprint(prior))
-                    if version is not None:
-                        reused[(version['id'], prior['entrypoint'], prior.get('normalization_sha256'))] = version
             names = self._archived_names()
+            rebound = False
+            if arxiv_submissions:
+                from .source.arxiv_id import validate_submission
+                for name, submission in arxiv_submissions.items():
+                    validate_submission(name, submission)
+                    if sum(name in names.get(digest, ()) for digest in digests) != 1:
+                        raise ValueError('Expected exactly one registered archive for the arXiv submission')
             for index, digest in enumerate(track(sorted(digests), package_stage, unit='packages',
                     detail=lambda digest: next(iter(names.get(digest, [])), digest[:12]), detail_kind='package'), start=1):
                 prior = materials.get(digest, {})
                 version = self._matching_extraction(state, prior, fingerprint(prior))
                 if rebuild or version is None:
                     captured = []
-                    materials[digest] = self._prepare(cfg, state, digest, prior, reused, limits,
-                                                       captured=captured, manifest_hashes=manifest_hashes,
-                                                       tool_identity=tool_identity, ai_client=ai_client, progress=update)
+                    if selection := selections[digest]:
+                        materials[digest] = stage_prepared(self, cfg, state, digest, selection, prior,
+                            captured=captured, manifest_hashes=manifest_hashes, tool_identity=tool_identity)
+                    else:
+                        materials[digest] = self._prepare(cfg, state, digest, prior, reused, limits,
+                            captured=captured, manifest_hashes=manifest_hashes,
+                            tool_identity=tool_identity, ai_client=ai_client, progress=update)
                     materials[digest]['config_fingerprint'] = fingerprint(materials[digest])
+                    if prior.get('arxiv_submissions'):
+                        materials[digest]['arxiv_submissions'] = list(prior['arxiv_submissions'])
+                    if refresh and prior.get('processing_completed'):
+                        current = materials[digest]
+                        if (not current.get('processing_completed')
+                                or current['source_version_id'] != prior['source_version_id']):
+                            raise ValueError(f'Offline refresh could not preserve source identity for {digest}')
+                        identity = current['source_version_id'], current['source_snapshot_id']
+                        if prior.get('ai_extraction') and identity not in ai_results:
+                            ai_results[identity] = self._refresh_proposals(
+                                prior, current, limits, state['versions'][identity[0]])
+                            rebound = True
                     if captured:
                         graph, snapshot, registered = captured.pop()
                         if needs_proposals(registered):
                             identity = (registered['id'], registered['snapshot_id'])
                             staged_proposals[identity] = generate(graph, snapshot, registered)
+                for name in names.get(digest, ()):
+                    if name in (arxiv_submissions or {}):
+                        submissions = materials[digest].setdefault('arxiv_submissions', [])
+                        if arxiv_submissions[name] not in submissions:
+                            submissions.append(arxiv_submissions[name])
                 update(index + 1, f'{package_stage} {index}/{package_count}')
             for digest, original_names in names.items():
                 if digest in materials:
-                    materials[digest]['original_names'] = original_names
+                    materials[digest]['original_names'] = sorted(set(original_names + materials[digest].get('original_names', [])))
             for material in materials.values():
                 identity = material.get('source_version_id'), material.get('source_snapshot_id')
                 if identity in ai_results and material.get('processing_completed'):
@@ -1023,18 +1369,19 @@ class Workspace:
                     version = state['versions'][identifier]
                     if not needs_proposals(version):
                         continue
-                    records = staged_proposals.pop((identifier, version['snapshot_id']), None)
-                    if records is None:
+                    staged = staged_proposals.pop((identifier, version['snapshot_id']), None)
+                    if staged is None:
                         graph, snapshot, _ = self.registry.source_graph_from_state(
                             state, identifier, old, verify=True, manifest_hashes=manifest_hashes)
-                        records = generate(graph, snapshot, version)
+                        staged = generate(graph, snapshot, version)
+                    records, datagraph = staged
                     generated.extend(records)
                     proposal_map[identifier] = {'source_snapshot_id': version['snapshot_id'], 'processor': PROCESSOR,
                                                 'bindings': [{'id': r['id'], 'revision': r['revision']} for r in records],
-                                                'code_parameters_mentions': len(records) - 1}
+                                                'code_parameters_mentions': len(records) - 1, 'datagraph': datagraph}
                 if generated:
                     stage_records(self.registry, state, generated, verified_spans=verified_spans)
-                if 'ai_research_records' not in state:
+                if rebound or 'ai_research_records' not in state:
                     stage_ai_records(self.registry, state)
                 collisions = {}
                 for material in materials.values():
@@ -1058,7 +1405,8 @@ class Workspace:
                 release = old if candidate == old else self.registry.publish_prepared(candidate)
         return old, release, materials, proposal_map, ai_results
 
-    def _run(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress=None, ai_client=None, workspace_locked=False):
+    def _run(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress=None, ai_client=None, workspace_locked=False,
+             prepared_paths=()):
         from .core.errors import failure_details
         from .core.transactions import atomic_bytes
         events = []
@@ -1078,14 +1426,14 @@ class Workspace:
         try:
             result = self._run_impl(cfg, scan_inputs=scan_inputs, rebuild=rebuild, keep_inputs=keep_inputs,
                                     progress=progress, ai_client=ai_client,
-                                    workspace_locked=workspace_locked)
+                                    workspace_locked=workspace_locked, prepared_paths=prepared_paths)
         except Exception as exc:
             record('failed', error=failure_details(exc))
             raise
         record(result['status'], run_id=result['run_id'], release_id=result['release_id'])
         return result
 
-    def _publish_structure(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress, ai_client):
+    def _publish_structure(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress, ai_client, prepared=()):
         if not self.path('machine/CURRENT.json').is_file() and self.path('machine/operational/status.json').exists():
             raise ValueError('Published workspace is missing its release pointer')
         limits = Limits(**cfg.get('limits', {}))
@@ -1099,13 +1447,13 @@ class Workspace:
                 progress(0, 1, 'Archiving inbox packages')
             claims, rows = self._archive_inbox(limits.input_bytes, keep_inputs)
         claimed_digests = {digest for _, _, digest in claims}
-        digests = set(claimed_digests)
+        digests = {*claimed_digests, *prepared}
         if rebuild:
             phase('Scanning the archive')
             if progress:
                 progress(0, 1, 'Scanning the archive')
             digests.update(self._archived_digests())
-        elif ai_client is not None and ai_client.config.extract_proposals and self.path('machine/CURRENT.json').is_file():
+        elif scan_inputs and ai_client is not None and ai_client.config.extract_proposals and self.path('machine/CURRENT.json').is_file():
             state, _ = self.registry.read()
             digests.update(digest for digest, material in state.get('materials', {}).items()
                            if material.get('processing_completed') and not _ai_complete(self._current_ai_outcome(material)))
@@ -1125,14 +1473,17 @@ class Workspace:
         rows.extend(materials[digest] for digest in sorted(digests - claimed_digests))
         return old, release, materials, proposal_map, rows, digests, ai_results, limits
 
-    def _run_impl(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress=None, ai_client=None, workspace_locked=False):
+    def _run_impl(self, cfg, *, scan_inputs, rebuild, keep_inputs, progress=None, ai_client=None, workspace_locked=False,
+                  prepared_paths=()):
+        from .workspace_prepared import archive_prepared
         from .workspace_publication import external_retrieval, publish_external_retrieval, publish_semantic
 
         run_id = uuid.uuid4().hex
         with nullcontext() if workspace_locked else writer_lock(self.path('.qecgraph')):
+            prepared = archive_prepared(self, prepared_paths) if prepared_paths else ()
             old, release, materials, proposal_map, rows, digests, ai_results, limits = self._publish_structure(
                 cfg, scan_inputs=scan_inputs, rebuild=rebuild, keep_inputs=keep_inputs,
-                progress=progress, ai_client=ai_client)
+                progress=progress, ai_client=ai_client, prepared=prepared)
         ai_warning = None
         if ai_client is not None and ai_client.config.extract_proposals and digests:
             release, ai_warning = publish_semantic(
@@ -1146,9 +1497,7 @@ class Workspace:
         if external_retrieval(cfg) and ai_warning is None:
             release, retrieval_warning = publish_external_retrieval(
                 self, cfg, release, rebuild=rebuild, workspace_locked=workspace_locked)
-        counts = {'registered': len(materials), 'processed': sum(x['processing_completed'] for x in materials.values()),
-                  'conflicting': sum(x['source_version_conflict'] for x in materials.values()),
-                  'code_mention_proposals': sum(p['code_parameters_mentions'] for p in proposal_map.values())}
+        counts = _material_counts(materials, proposal_map)
         warning = ai_warning or retrieval_warning or self._update_operational_status(release, counts)
         partial = bool(ai_warning or retrieval_warning) or any(not r.get('processing_completed') or r.get('cleanup_error') or r.get('retained_claim')
                       or r.get('source_version_conflict') or r.get('ai_extraction', {}).get('errors') for r in rows)
@@ -1172,8 +1521,8 @@ class Workspace:
                     self._write_operational_status(release, counts)
         except WriterBusy:
             return None
-        except (OSError, ValueError) as exc:
-            return 'operational status could not be written: ' + str(exc).replace(str(self.root), '<workspace>')
+        except (OSError, ValueError):
+            return 'The operational status could not be written'
         return None
 
     def status(self):
@@ -1213,6 +1562,7 @@ class Workspace:
 
     def validate(self, *, progress=None):
         from .llm.review import proposal_issues
+        from .workspace_prepared import prepared_issues
 
         cfg = self.config()
         check_machine_tree(self.registry.root)
@@ -1236,6 +1586,7 @@ class Workspace:
                 issues.append({'code': 'archive_invalid', 'archive_sha256': digest, 'message': str(exc)})
         phase('Verifying source mappings and AI proposal bindings')
         issues.extend(self._normalization_issues(state, Limits(**cfg.get('limits', {}))))
+        issues.extend(prepared_issues(self, state))
         issues.extend(proposal_issues(self.registry, state))
         passed = result.get('passed', False) and not any(i.get('severity') != 'warning' for i in issues)
         return {**result, 'valid': passed, 'passed': passed, 'suggested_exit_code': 0 if passed else 2, 'status': 'ok' if passed else 'invalid',

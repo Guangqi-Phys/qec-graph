@@ -86,6 +86,31 @@ Citations \cite{one,duplicate}.
         self.assertEqual([label for b in parsed['blocks'] for label in b['labels']], ['lem:real'])
         self.assertEqual([r['targets'] for b in parsed['blocks'] for r in b['references']], [['lem:other']])
 
+    def test_column_type_keeps_table_delimiters_opaque(self):
+        source = r"""\documentclass{article}
+\usepackage{array}
+\newcolumntype{C}[1]{>{\centering\arraybackslash$\label{opaque}}p{#1}<{$}}
+\begin{document}
+\begin{lemma}\label{lem:visible}Visible $\alpha$.\end{lemma}
+\end{document}
+"""
+        parsed = self.parse(source)
+        self.assertFalse([d for d in parsed['diagnostics'] if d['severity'] == 'error'])
+        self.assertEqual([label for block in parsed['blocks'] for label in block['labels']], ['lem:visible'])
+        lemma = next(block for block in parsed['blocks'] if block['kind'] == 'lemma')
+        span = lemma['source']
+        self.assertEqual(lemma['latex'], source[span['char_start']:span['char_end']])
+        self.assertEqual(self.entry.read_bytes(), source.encode('utf-8'))
+
+    def test_column_type_does_not_hide_unbalanced_source(self):
+        for source in (
+            r"\newcolumntype{C}{>{\centering$}c<{$}",
+            r"\newcolumntype{C}{>{\centering$}c<{$}}\begin{document}Invalid $x\end{document}",
+        ):
+            with self.subTest(source=source):
+                parsed = self.parse(source)
+                self.assertIn('latex_parse_error', [d['code'] for d in parsed['diagnostics']])
+
     def test_percent_encoded_link_targets_preserve_bibliography_and_link_text(self):
         body = r"""\documentclass{article}
 \usepackage{hyperref}

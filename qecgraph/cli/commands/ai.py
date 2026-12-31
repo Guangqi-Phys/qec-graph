@@ -82,3 +82,10 @@ def proposals(args):
     items = list_proposals(root)
     return emit_report({'status': 'ok', 'workspace': str(root), 'count': len(items),
                         'proposals': items}, exit_code=0)
+
+
+def implement(args):
+    from ...llm.implementation import implement_methods
+    from ...workspace import Workspace
+    return emit_report(implement_methods(Workspace(args.workspace), method_id=args.method_id,
+                                         limit=args.limit, dry_run=args.dry_run), quiet=args.quiet)

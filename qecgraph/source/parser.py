@@ -7,6 +7,7 @@ source.  File digests are SHA-256 of the original bytes, including CRLF/BOM.
 """
 from __future__ import annotations
 
+from .assembly import TWO_ARG as _IMPORT_DIRECTIVES
 from .syntax import (
     _next_token, _opaque_group, _OpaqueDeclarationParser, _PrimitiveDefinitionParser,
 )
@@ -65,8 +66,23 @@ _SECTIONS = {"part": -1, "chapter": 0, "section": 1, "subsection": 2,
              "subsubsection": 3, "paragraph": 4, "subparagraph": 5}
 _COMMAND_DECLARATIONS = {"newcommand", "renewcommand", "providecommand", "DeclareRobustCommand"}
 _PRIMITIVE_DEFINITIONS = {"def", "gdef", "edef", "xdef"}
+_INCLUDE_DIRECTIVES = {"input", "include"} | _IMPORT_DIRECTIVES
+_LEGACY_TEX_LIBRARIES = {"amssym.tex", "amstex.tex", "docstrip.tex", "epsf.tex", "psfig.tex", "tcilatex.tex"}
+# A library may locally set percent to "other" to store the PostScript magic bytes.
+_LITERAL_PS_MAGIC = re.compile(
+    r"(?m)^\{\\catcode`\\%=12(?P<body>(?:\\global\\let\\[A-Za-z@]+=%)?"
+    r"\\global\\g?def\\[A-Za-z@]+\{%[!A-Za-z]+\})\}[ \t]*$"
+)
+_LEGACY_LATEX_STYLE = re.compile(r"(?m)^[ \t]*\\documentstyle\b")
+_ACCENT_REDEFINITION = re.compile(r"\\(?:def|gdef)\s*\\(b|c|d|H|k|r|u|v)\s*\{")
+_DELIMITER_REDEFINITION = re.compile(r"\\(?:def|gdef)\s*\\(bra|ket)\s*\{\s*\\[lr]angle\s*\}")
+_LEGACY_EMPTY_DASHBOX = re.compile(
+    r"\\dashbox\s*\{[-.0-9]+\}\s*\([-.,0-9\s]+\)\s*(?:\[[^\]\r\n]*\]\s*)?\{(\$\$)(?=\})"
+)
+_LEGACY_UNCLOSED_REFERENCE_GROUP = re.compile(r"\{\\(?:ref|eqref|pageref)\{[^{}\\%\s]+\}\)")
+_BIBLIOGRAPHY_PUBLICATION_GROUP = re.compile(r"\{[^\W\d_][\w .,'-]{1,100}, [12]\d{3}\)\.")
 _DECLARATIONS = _COMMAND_DECLARATIONS | _PRIMITIVE_DEFINITIONS | {
-    "DeclareMathOperator", "newenvironment", "renewenvironment", "newtheorem",
+    "DeclareMathOperator", "newcolumntype", "newenvironment", "renewenvironment", "newtheorem",
 }
 _LITERAL_ENVIRONMENTS = {
     "verbatim", "verbatim*", "Verbatim", "BVerbatim", "LVerbatim",
@@ -89,10 +105,32 @@ _CONDITIONAL_MACROS = {"ifthenelse", "ifboolexpr"}
 _CONTROL_WORD = re.compile(r"\\([A-Za-z@]+)")
 _END_DOCUMENT_MARKER = re.compile(r"\\end\s*\{document\}")
 _ENVIRONMENT_ALIAS = re.compile(r"\\(begin|end)\s*\{([A-Za-z0-9* ._-]+)\}")
+# A literal end token can follow a typeset end-of-statement symbol. Only
+# recognize known decorative tokens, never skip arbitrary TeX instructions.
+_DECORATED_END_ALIAS = re.compile(
+    r"\\hfill\s*\$\s*\\(?:Diamond|triangle|square|Box)\s*\$\s*(?:\\vspace\*?\{\d+ex\}\s*)?\\(end)\s*\{([A-Za-z0-9* ._-]+)\}"
+)
+_LABELLED_ENVIRONMENT_ALIAS = re.compile(
+    r"\\(begin)\s*\{([A-Za-z0-9* ._-]+)\}\s*\\label\s*\{\s*#1\s*\}"
+)
 _STRUCTURAL_TOKEN = re.compile(r"[\\%{}]")
 
 
 _LINK_TARGET_TOKEN = re.compile(r"\\[\\{}]|[{}]")
+
+
+class _CitationKeyParser(MacroStandardArgsParser):
+    """Keep citation keys opaque while parsing optional notes as TeX."""
+
+    def __init__(self, options):
+        super().__init__(argspec=options)
+        self.key = _OpaqueDeclarationParser("{")
+
+    def parse_args(self, w, pos, parsing_state=None):
+        options, start, length = super().parse_args(w, pos, parsing_state=parsing_state)
+        key, key_start, key_length = self.key.parse_args(w, start + length, parsing_state=parsing_state)
+        parsed = ParsedMacroArgs(argspec=self.argspec + "{", argnlist=options.argnlist + key.argnlist)
+        return parsed, start, key_start + key_length - start
 
 
 class _LinkArgsParser(MacroStandardArgsParser):
@@ -264,8 +302,13 @@ class _StructuralWalker(LatexWalker):
                   keep_inline_math=None, parsing_state=None, **kwargs):
         token = super().get_token(pos, include_brace_chars, environments,
                                   keep_inline_math, parsing_state, **kwargs)
+        if token.tok == "mathmode_inline" and token.pos in self.aliases:
+            # A primitive declaration may redefine the control symbol \(.
+            return LatexToken("macro", token.arg[1:], token.pos, token.len, token.pre_space)
         if environments and token.tok == "macro" and token.pos in self.aliases:
-            operation, name = self.aliases[token.pos]
+            operation, name = self.aliases[token.pos][:2]
+            if operation == "declaration":
+                return LatexToken("macro", name, token.pos, token.len, token.pre_space)
             return LatexToken(operation + "_environment", name, token.pos,
                               1 + len(token.arg), token.pre_space)
         return token
@@ -340,7 +383,24 @@ class _StructuralConditionals:
         return pos
 
 
-def _scan_structure(text, inherited, context, known_conditionals):
+def _structural_alias(args, text):
+    replacement = _raw_arg(args[4], text).strip()
+    count = _raw_arg(args[2], text).strip() if args[2] is not None else "0"
+    if count == "0":
+        control = _CONTROL_WORD.fullmatch(replacement)
+        if control and control[1] in _COMMAND_DECLARATIONS:
+            return "declaration", control[1]
+        if alias := _ENVIRONMENT_ALIAS.fullmatch(replacement) or _DECORATED_END_ALIAS.fullmatch(replacement):
+            return alias.groups()
+    if count == "1" and args[3] is None:
+        if not replacement:
+            return "discard", ""
+        if alias := _LABELLED_ENVIRONMENT_ALIAS.fullmatch(replacement):
+            return (*alias.groups(), "label")
+    return None
+
+
+def _scan_structure(text, inherited, context, known_conditionals, omitted, *, imports=None, exports=None):
     """Find literal environment aliases and statically decidable branch ranges."""
     walker = LatexWalker(text, latex_context=context, tolerant_parsing=False)
     state = walker.make_parsing_state()
@@ -381,7 +441,22 @@ def _scan_structure(text, inherited, context, known_conditionals):
                     value = _next_token(walker, value.pos + value.len, state)
                 pos = value.pos + value.len if value is not None else len(text)
                 continue
-        if name in _DECLARATIONS | _LITERAL_MACROS | {"newif", "input", "include"}:
+        if (not uncertain and token.tok == "mathmode_inline" and token.arg == r"\("
+                and bindings.get(token.arg) == ("control_symbol", "(")):
+            aliases[token.pos] = bindings[token.arg]
+            continue
+        if not uncertain and (binding := bindings.get(name)):
+            if binding[0] == "declaration":
+                aliases[token.pos] = binding
+                name = binding[1]
+            elif binding[0] == "discard":
+                arg = _next_token(walker, pos, state)
+                if arg and arg.tok == "brace_open":
+                    _, pos = _opaque_group(walker, arg.pos, "{", "}", state)
+                    conditionals.masked.append((token.pos, pos))
+                    omitted.append((token.pos, pos))
+                continue
+        if name in _DECLARATIONS | _LITERAL_MACROS | _INCLUDE_DIRECTIVES | {"newif"}:
             parser = context.get_macro_spec(name).args_parser
             arguments, start, length = parser.parse_args(walker, pos, parsing_state=state)
             args = arguments.argnlist
@@ -392,21 +467,33 @@ def _scan_structure(text, inherited, context, known_conditionals):
                     if uncertain or any(scope == ("brace_close", "{") for scope, _ in scopes):
                         bindings.pop(target, None)
                     elif name != "providecommand" or target not in bindings:
-                        replacement = _raw_arg(args[4], text).strip()
-                        zero_args = args[2] is None or _raw_arg(args[2], text).strip() == "0"
-                        alias = _ENVIRONMENT_ALIAS.fullmatch(replacement) if zero_args else None
-                        bindings[target] = alias.groups() if alias and name != "providecommand" else None
+                        bindings[target] = _structural_alias(args, text) if name != "providecommand" else None
             elif name in _PRIMITIVE_DEFINITIONS:
                 # A primitive definition can shadow a previously seen declaration.
                 target = _next_token(walker, pos, state)
-                if target is not None and target.tok == "macro":
+                if target is not None and target.tok == "mathmode_inline" and target.arg == r"\(":
+                    # Restrict this to a delimited, two-parameter control symbol.
+                    # Its arguments are scanned as source; no definition is executed.
+                    params = text[target.pos + target.len:args[0].pos]
+                    bindings[target.arg] = (("control_symbol", "(") if name == "def" and not uncertain
+                                            and re.fullmatch(r"#1\|#2\)[A-Za-z]", params) else None)
+                elif target is not None and target.tok == "macro":
                     affected = scopes if name in {"gdef", "xdef"} else scopes[-1:]
+                    # Learn only a literal, parameter-free \def in a known scope.
+                    # Other definitions can still shadow a previously known alias.
+                    alias = None
+                    if (name == "def" and not uncertain
+                            and not any(scope == ("brace_close", "{") for scope, _ in scopes)
+                            and not text[target.pos + target.len:args[0].pos].strip()):
+                        match = _ENVIRONMENT_ALIAS.fullmatch(_raw_arg(args[0], text).strip())
+                        if match:
+                            alias = match.groups()
                     for _, definitions in affected:
-                        # The replacement text stays opaque, but the name is defined
-                        # for a later statically decidable \ifdefined.
-                        definitions[target.arg] = None
-            elif name in {"input", "include"}:
+                        definitions[target.arg] = alias
+            elif name in _INCLUDE_DIRECTIVES:
                 include_bindings[token.pos] = dict(bindings)
+                if imports and not uncertain and len(scopes) == 1:
+                    bindings.update(imports.get(token.pos, {}))
             elif name == "newif":
                 custom = _CONTROL_WORD.fullmatch(_raw_arg(args[0], text).strip())
                 if custom:
@@ -425,7 +512,8 @@ def _scan_structure(text, inherited, context, known_conditionals):
                 pos = start + length
                 continue
         elif not uncertain and name in bindings and bindings[name] is not None:
-            operation, environment_name = aliases[token.pos] = bindings[name]
+            aliases[token.pos] = bindings[name]
+            operation, environment_name = bindings[name][:2]
         if operation == "begin":
             scopes.append((("end", environment_name), dict(bindings)))
         elif token.tok == "brace_open":
@@ -436,6 +524,17 @@ def _scan_structure(text, inherited, context, known_conditionals):
 
     if any(value is not None for value, _ in conditionals.stack):
         raise LatexWalkerParseError(s=text, pos=len(text), msg="Unclosed statically recognized conditional")
+    if exports is not None and len(scopes) == 1 and not conditionals.stack:
+        # Only literal structural declarations leave an included definitions file.
+        # A local group, uncertain conditional or later redefinition can invalidate one.
+        defined = {name: value for name, value in scopes[0][1].items()
+                   if value and value != inherited.get(name)}
+        opened = {v[1] for v in defined.values() if v[0] == "begin"}
+        closed = {v[1] for v in defined.values() if v[0] == "end"}
+        # A standalone end alias can be paired with a dynamic opener we cannot see.
+        paired = opened & closed
+        exports.update({k: v for k, v in defined.items() if v[0] == "control_symbol"
+                        or (v[0] in {"begin", "end"} and v[1] in paired)})
     if not conditionals.masked:
         return text, aliases, include_bindings, conditionals.selected
     parts = []
@@ -522,16 +621,19 @@ class _ProjectParser:
         for name in _REFERENCE_KINDS:
             specs[name] = MacroSpec(name, args_parser="*{")
         for name in _CITATIONS:
-            specs[name] = MacroSpec(name, args_parser="*[[{")
+            specs[name] = MacroSpec(name, args_parser=_CitationKeyParser("*[["))
         for name in ("title", "author", "date", "keywords"):
             specs[name] = MacroSpec(name, args_parser="[{")
-        specs['bibitem'] = MacroSpec('bibitem', args_parser='[{')
+        specs['bibitem'] = MacroSpec('bibitem', args_parser=_CitationKeyParser("["))
+        specs['thebibliography'] = MacroSpec('thebibliography', args_parser='{')
         for name in ("label", "lean"):
             specs[name] = MacroSpec(name, args_parser="{")
         for name in ("leanok", "mathlibok", "notready"):
             specs[name] = MacroSpec(name, args_parser="")
         for name in ("input", "include"):
             specs[name] = MacroSpec(name, args_parser=_InputParser())
+        for name in _IMPORT_DIRECTIVES:
+            specs[name] = MacroSpec(name, args_parser="*{{")
         specs["newtheorem"] = MacroSpec("newtheorem", args_parser=_OpaqueDeclarationParser("*{[{["))
         for name in _COMMAND_DECLARATIONS:
             specs[name] = MacroSpec(name, args_parser=_OpaqueDeclarationParser("*{[[{"))
@@ -540,6 +642,7 @@ class _ProjectParser:
         for name in _PRIMITIVE_DEFINITIONS:
             specs[name] = MacroSpec(name, args_parser=_PrimitiveDefinitionParser())
         specs["DeclareMathOperator"] = MacroSpec("DeclareMathOperator", args_parser=_OpaqueDeclarationParser("*{{"))
+        specs["newcolumntype"] = MacroSpec("newcolumntype", args_parser=_OpaqueDeclarationParser("{[{"))
         for name in sorted(_LINK_MACROS):
             specs.setdefault(name, MacroSpec(name, args_parser=_LinkArgsParser(with_text=name == "href")))
         for name in ("verb", "lstinline"):
@@ -595,9 +698,13 @@ class _ProjectParser:
             cached = self.node_cache.get(key, text)
             if cached is not None:
                 return cached
+        def walk(source, *, tolerant=False):
+            nodes, _, _ = _StructuralWalker(source, aliases, latex_context=self.context,
+                                            tolerant_parsing=tolerant).get_latex_nodes()
+            return nodes
+
         try:
-            nodes, _, _ = _StructuralWalker(text, aliases, latex_context=self.context,
-                                            tolerant_parsing=False).get_latex_nodes()
+            nodes = walk(text)
             if self.node_cache:
                 self.node_cache.put(key, nodes)
             return nodes
@@ -609,12 +716,20 @@ class _ProjectParser:
             contexts = getattr(exc, "open_contexts", None) or []
             start = contexts[0][1] if contexts else pos
             start = max(0, min(start, pos))
+            if (isinstance(exc, LatexWalkerParseError)
+                    and exc.msg == "Unexpected closing environment: 'document'"
+                    and len(contexts) == 2 and contexts[0][0] == "open brace"
+                    and contexts[1][0] == 'begin environment "document"'):
+                if nodes := self._recover_unclosed_group(walk, text, path, start, contexts[1][1], report):
+                    return nodes
+            if isinstance(exc, LatexWalkerParseError) and contexts:
+                if nodes := self._recover_stray_braces(walk, text, path, exc.msg, contexts, report):
+                    return nodes
             report("error", "latex_parse_error", str(exc), self.span(path, start, pos))
             if final and not self.recover_parse_errors:
                 return []
             try:
-                nodes, _, _ = _StructuralWalker(text, aliases, latex_context=self.context,
-                                                tolerant_parsing=True).get_latex_nodes()
+                nodes = walk(text, tolerant=True)
             except (LatexWalkerParseError, IndexError):
                 return []
             report("warning", "latex_parse_recovered",
@@ -624,7 +739,99 @@ class _ProjectParser:
             # the parse error from a later read with the same context.
             return nodes
 
-    def resolve(self, literal: str, current: str, *, kind: str, source):
+    def _recover_stray_braces(self, walk, text, path, message, contexts, report):
+        """Retry only when every open group at the document boundary is a known typo."""
+        if message == "Unexpected closing environment: 'document'" and contexts[-1][0] == 'begin environment "document"':
+            contexts = contexts[:-1]
+        elif message != "Unexpected end of stream, was expecting '}'":
+            return None
+        if not contexts or len(contexts) > 8:
+            return None
+        edits = []
+        for kind, start, *_ in contexts:
+            if kind != "open brace":
+                return None
+            prefix = text[max(0, start - 32):start]
+            if (_LEGACY_UNCLOSED_REFERENCE_GROUP.match(text, start)
+                    and re.search(r"(?:\(see\s+Fig\.~|\bEq\.[~ ]\()\Z", prefix)):
+                edits.append((start, "a parenthesized cross-reference"))
+            elif (re.match(r"\{\{\\(?:em|it)\s+[A-Za-z-]+\}\s+[a-z-]+\b", text[start:start + 128])
+                  and prefix.endswith(" ")):
+                edits.append((start, "a complete emphasis group"))
+            elif (re.search(r"[.!?]\s*\n\Z", prefix)
+                  and re.match(r"\{[A-Z][a-z]+(?: [a-z]+){3,}\b", text[start:start + 128])):
+                edits.append((start, "a new sentence at a line boundary"))
+            elif (re.search(r"\b[a-z]+ \Z", prefix)
+                  and re.match(r"\{\([a-z]+(?:\s+[a-z]+){3,}\)[.,]", text[start:start + 256])):
+                edits.append((start, "a parenthesized prose aside"))
+            elif (re.search(r"\b[a-z]+ (?:in|of|to|for) \Z", prefix)
+                  and re.match(r"\{the(?: [a-z-]+){5,}\b", text[start:start + 128])):
+                edits.append((start, "an English noun phrase in running prose"))
+            elif (prefix.endswith("\n") and re.match(
+                    r"\{\\(?:blue|red|green)\{[a-z]+ [a-z]+ [a-z]+ [^\r\n%]*[.,;:]\}[ \t]*\r?\n"
+                    r"\\begin\{(?:eqnarray|equation|align)\*?\}", text[start:start + 1024])):
+                edits.append((start, "a colored sentence before a displayed equation"))
+            elif (re.match(r"\{\\(?:small|footnotesize)\s*\\begin\{thebibliography\}", text[start:start + 96])
+                  and re.search(r"\\end\{thebibliography\}\s*\\end\{document\}", text[start:])):
+                edits.append((start, "a terminal bibliography with a font size command"))
+            elif (prefix.endswith("\n") and re.match(
+                    r"\{\\vbox\{\\hrule\s+height[\d.]+pt\\hbox\{%\s*\\vrule\s+height[\d.]+ex\s+"
+                    r"width[\d.]+pt\\hskip[\d.]+ex\s*\\vrule\s+width[\d.]+pt\}\\hrule\s+height[\d.]+pt\s*\}",
+                    text[start:start + 256])):
+                edits.append((start, "a complete end-of-proof box"))
+            elif (text.startswith(r"{\begin{description}", start)
+                  and re.search(r"(?m)^\\end\{description\}[ \t]*$", text[start:])):
+                edits.append((start, "a complete description list"))
+            else:
+                return None
+        view = list(text)
+        for start, _ in edits:
+            view[start] = " "
+        try:
+            nodes = walk("".join(view))
+        except (LatexWalkerParseError, IndexError):
+            return None
+        for start, description in edits:
+            report("warning", "unmatched_prose_brace",
+                   f"Strict structural scan ignored an unmatched opening brace before {description}. "
+                   "The original TeX is unchanged.", self.span(path, start, start + 1))
+        return nodes
+
+    def _recover_unclosed_group(self, walk, text, path, start, document_start, report):
+        # Fix just the confirmed source brace in the parser's same-length view.
+        # Reparse strictly and always report the defect against the original bytes.
+        if (start > 0 and text[start - 1] == "("
+                and _LEGACY_UNCLOSED_REFERENCE_GROUP.match(text, start)
+                and _LEGACY_LATEX_STYLE.search(text, 0, document_start)):
+            replacement = " "
+            code = "legacy_unclosed_reference_group"
+            description = "around a complete parenthesized reference"
+        elif _BIBLIOGRAPHY_PUBLICATION_GROUP.match(text, start):
+            replacement = "("
+            code = "unclosed_bibliography_publication_group"
+            description = "before a parenthesized bibliography publication detail"
+        else:
+            return None
+        try:
+            nodes = walk(text[:start] + replacement + text[start + 1:])
+        except (LatexWalkerParseError, IndexError):
+            return None
+        if replacement == "(":
+            document = next(node for node in nodes if node.pos == document_start)
+            markers = [node.macroname for node in document.nodelist if node.pos < start
+                       and isinstance(node, LatexMacroNode)
+                       and node.macroname in {"thebibliography", "endthebibliography", "bibitem"} | _SECTIONS.keys()]
+            if (markers[-1:] != ["bibitem"]
+                    or next((name for name in reversed(markers) if name != "bibitem"), None)
+                    != "thebibliography"):
+                return None
+        report("warning", code,
+               f"An unclosed group {description} was recovered for structural extraction. "
+               "The original TeX retains the unmatched opening brace.",
+               self.span(path, start, start + 1))
+        return nodes
+
+    def resolve(self, literal: str, current: str, *, kind: str, source, relative_to_file=False):
         literal = literal.strip()
         if not literal or any(x in literal for x in ("\\", "#", "\x00")):
             self.diagnostic("warning", "dynamic_path", f"Unexpanded {kind} path: {literal!r}", source)
@@ -638,7 +845,7 @@ class _ProjectParser:
         if kind == "bibliography" and not name.suffix:
             name = name.with_suffix(".bib")
         candidates = [self.root / name, (self.root / current).parent / name]
-        if self.config.get("include_resolution") == "file_first":
+        if relative_to_file or self.config.get("include_resolution") == "file_first":
             candidates.reverse()
         resolved = []
         for candidate in candidates:
@@ -657,9 +864,7 @@ class _ProjectParser:
                                 (".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg", ".webp"))
         existing = [p for p in expanded if p.is_file()]
         if not existing:
-            self.diagnostic("error" if kind == "include" else "warning",
-                            "missing_include" if kind == "include" else "missing_resource",
-                            f"Could not resolve {kind}: {literal}", source)
+            self._missing_resource(kind, name, literal, source)
             return None
         chosen = existing[0]
         if kind == "include" and len(existing) > 1:
@@ -669,6 +874,22 @@ class _ProjectParser:
             self.diagnostic("warning", "include_relative_fallback",
                             f"Include resolved relative to its containing file: {self.relative(chosen)}", source)
         return self.relative(chosen)
+
+    def _missing_resource(self, kind, name, literal, source):
+        content = self.files.get((source or {}).get("path"), {}).get("text", "")
+        library = name.as_posix() in _LEGACY_TEX_LIBRARIES
+        if name.as_posix() == "diagrams.tex":
+            library = (re.search(r"(?m)^[ \t]*\\diagramstyle\[", content)
+                       and re.search(r"(?m)^[ \t]*\\begin\{diagram\}", content))
+        elif name.as_posix() == "txdtools.tex":
+            library = re.search(r"(?m)^[ \t]*\\usepackage\{texdraw\}", content)
+        if kind == "include" and library:
+            self.diagnostic("warning", "legacy_tex_library_unavailable",
+                            f"External TeX library {name} is absent from the source package and was not loaded.", source)
+        else:
+            self.diagnostic("error" if kind == "include" else "warning",
+                            "missing_include" if kind == "include" else "missing_resource",
+                            f"Could not resolve {kind}: {literal}", source)
 
     def _record_macro_definition(self, node, rel, text):
         if node.macroname not in _COMMAND_DECLARATIONS | _PRIMITIVE_DEFINITIONS | {'DeclareMathOperator'}:
@@ -700,18 +921,26 @@ class _ProjectParser:
             return
         self.files[rel] = {"path": rel, "sha256": sha256(raw).hexdigest(), "text": text, "encoding": "utf-8"}
         self.source_lines[rel] = SourceLines(text)
+        scan_text = self._legacy_parse_view(path, rel, text)
+        if path.resolve() == self.entry:
+            scan_text = self._mask_after_document(rel, scan_text)
+        imports, exports = {}, {}
+        known = self._conditional_names.copy()
         try:
+            omitted = []
             projected, aliases, include_bindings, selected = _scan_structure(
-                text, inherited or {}, self.context, self._conditional_names
+                scan_text, inherited or {}, self.context, known, omitted, exports=exports
             )
+            for start, end in omitted:
+                self.diagnostic("info", "discarded_macro_argument",
+                                "A one-argument macro with a literal empty body discards this group.",
+                                self.span(rel, start, end))
         except (LatexWalkerParseError, LatexWalkerEndOfStream, IndexError) as exc:
             pos = max(0, min(getattr(exc, "pos", 0) or 0, len(text)))
             self.diagnostic("error", "structural_scan_incomplete",
                             "Static LaTeX structure recognition failed; parsing the original token stream.",
                             self.span(rel, pos, pos))
-            projected, aliases, include_bindings, selected = text, {}, {}, []
-        if path.resolve() == self.entry:
-            projected = self._mask_after_document(rel, projected)
+            projected, aliases, include_bindings, selected = scan_text, {}, {}, []
         self.structures[rel] = projected, aliases
         for start, end in selected:
             self.diagnostic("warning", "conditional_branch_selected",
@@ -719,9 +948,23 @@ class _ProjectParser:
                             self.span(rel, start, end))
         self.discovery_stack.append(rel)
         nodes = self.parse_nodes(rel)
+        self._learn_preamble_arg_overrides(path, text, nodes)
 
         def visit(values):
+            nonlocal include_bindings
             for node in values:
+                if (values is nodes and imports and isinstance(node, LatexEnvironmentNode)
+                        and node.environmentname == "document"):
+                    # Re-scan once, applying each definition only at its include site.
+                    # Later declarations still shadow it and chapters inherit it in order.
+                    try:
+                        view, aliases, include_bindings, _ = _scan_structure(
+                            scan_text, inherited or {}, self.context, known, [], imports=imports)
+                        self.structures[rel] = view, aliases
+                    except (LatexWalkerParseError, LatexWalkerEndOfStream, IndexError):
+                        self.diagnostic("error", "structural_scan_incomplete",
+                                        "Could not resolve included preamble aliases.", self.node_span(rel, node))
+                    imports.clear()
                 if isinstance(node, LatexMacroNode):
                     name = node.macroname
                     self._record_macro_definition(node, rel, text)
@@ -747,19 +990,90 @@ class _ProjectParser:
                     if name in {"def", "gdef", "edef", "xdef", "newenvironment", "renewenvironment"}:
                         self.diagnostic("warning", "macro_expansion_not_performed",
                                         f"\\{name} is preserved; its expansion is not executed.", self.node_span(rel, node))
-                    if name in {"input", "include"}:
+                    if name in _INCLUDE_DIRECTIVES:
                         literal = _last_arg(node, text)
                         span = self.node_span(rel, node)
-                        target = self.resolve(literal, rel, kind="include", source=span)
+                        if name in _IMPORT_DIRECTIVES:
+                            directory, filename = _args(node)[-2:]
+                            if not all(isinstance(arg, LatexGroupNode) for arg in (directory, filename)):
+                                self.diagnostic("error", "invalid_import", "Expected two braced import arguments.", span)
+                                continue
+                            folder = _raw_arg(directory, text).strip()
+                            literal = literal.strip()
+                            if not literal or Path(literal).is_absolute() or Path(folder).is_absolute():
+                                self.diagnostic("error", "invalid_import", "Expected a project-relative import path.", span)
+                                continue
+                            literal = str(Path(folder) / literal)
+                        target = self.resolve(literal, rel, kind="include", source=span,
+                                              relative_to_file=name.startswith("sub"))
                         self.include_targets[(rel, node.pos)] = target
                         self.includes.append({"from": rel, "to": target, "literal": literal, "source": span})
                         if target is not None:
-                            self.discover(self.root / target, span, inherited=include_bindings.get(node.pos))
+                            declared = self.discover(self.root / target, span, inherited=include_bindings.get(node.pos))
+                            if values is nodes and declared:
+                                imports[node.pos] = declared
                         continue
                 visit(_children(node))
 
         visit(nodes)
         self.discovery_stack.pop()
+        return exports
+
+    def _learn_preamble_arg_overrides(self, path, text, nodes):
+        if path.resolve() != self.entry:
+            return
+        for node in nodes:
+            if isinstance(node, LatexEnvironmentNode) and node.environmentname == "document":
+                break
+            if isinstance(node, LatexMacroNode) and node.macroname in {"def", "gdef"}:
+                declaration = text[node.pos:node.pos + node.len].rstrip()
+                match = _DELIMITER_REDEFINITION.fullmatch(declaration)
+                if match is None:
+                    match = _ACCENT_REDEFINITION.match(declaration)
+                if match:
+                    self.macro_specs[match[1]] = ""
+
+    def _legacy_parse_view(self, path, rel, text):
+        from .entry import legacy_document, literal_entry_view
+
+        if Path(rel).name in {"psfig.tex", "epsf.tex"}:
+            for marker in _LITERAL_PS_MAGIC.finditer(text):
+                start, end = marker.span("body")
+                text = text[:start] + text[start:end].replace("%", "!") + text[end:]
+                self.diagnostic("info", "literal_percent_in_graphics_macro",
+                                "Scanned percent signs as literal characters under a local graphics catcode.",
+                                self.span(rel, start, end))
+        if path.resolve() != self.entry:
+            return text
+        empty_date = re.search(
+            r"(?m)^[ \t]*\\maketitle\s+(\\date)\s+\\begin\{abstract\}", text)
+        if empty_date:
+            start, end = empty_date.span(1)
+            text = text[:start] + " " * (end - start) + text[end:]
+            self.diagnostic("warning", "missing_date_argument",
+                            "An empty date command immediately before the abstract has no argument.",
+                            self.span(rel, start, end))
+        if _LEGACY_LATEX_STYLE.search(text):
+            visible = literal_entry_view(text)
+            boxes = list(_LEGACY_EMPTY_DASHBOX.finditer(visible)) if _LEGACY_LATEX_STYLE.search(visible) else []
+            for box in reversed(boxes):
+                start, end = box.span(1)
+                text = text[:start] + "  " + text[end:]
+            if boxes:
+                self.diagnostic("info", "legacy_empty_picture_label",
+                                "Read the empty legacy picture box label as an empty argument.",
+                                self.span(rel, *boxes[0].span(1)))
+        dialect = legacy_document(text)
+        if dialect is None:
+            return text
+        name, (start, end) = dialect
+        self.diagnostic("info", "legacy_tex_document",
+                        "Recognized a literal legacy TeX document without executing its definitions.",
+                        self.span(rel, start, end))
+        if name == "plain_tex":
+            self._report_after_terminal(rel, text, end, text[start:end])
+            return text[:start]
+        return text
 
     def _mask_after_document(self, rel: str, text: str) -> str:
         """Blank the entry text that TeX never reads after ``\\end{document}``.
@@ -776,13 +1090,15 @@ class _ProjectParser:
         marker = _END_DOCUMENT_MARKER.match(text, end_start)
         if marker is None:
             return text
-        tail = text[marker.end():]
-        if not tail.strip():
-            return text
-        self.diagnostic("info", "text_after_end_document",
-                        "Text after \\end{document} is not read by TeX and is excluded from the structure.",
-                        self.span(rel, marker.end(), len(text)))
-        return text[:marker.end()] + re.sub(r"[^\r\n]", " ", tail)
+        end = marker.end()
+        self._report_after_terminal(rel, text, end, marker[0])
+        return text[:end] + re.sub(r"[^\r\n]", " ", text[end:])
+
+    def _report_after_terminal(self, rel: str, text: str, end: int, command: str) -> None:
+        if text[end:].strip():
+            self.diagnostic("info", "text_after_end_document",
+                            f"Text after {command} is not read by TeX and is excluded from the structure.",
+                            self.span(rel, end, len(text)))
 
     def learn_environment(self, node, path):
         args = _args(node)
@@ -872,7 +1188,7 @@ class _ProjectParser:
             name = node.macroname
             if name in _DECLARATIONS | _LITERAL_MACROS:
                 return
-            if name in {"input", "include"}:
+            if name in _INCLUDE_DIRECTIVES:
                 target = self.include_targets.get((path, node.pos))
                 if target in self.files:
                     self.emit_file(target, owner, sections, body=True)
@@ -917,11 +1233,30 @@ class _ProjectParser:
         block = self.make_block(kind, path, node.pos, node.pos + node.len, parent,
                                 node.environmentname, title)
         block["heading"] = self.environment_headings.get(node.environmentname)
+        label = self._alias_label(node, path)
+        if label:
+            block["labels"].append(label)
         for arg in args:
             if arg is not None:
                 self.metadata(arg, path, block["key"], sections)
         self.process(node.nodelist or [], path, block["key"], list(sections), body=True)
         return block["key"]
+
+    def _alias_label(self, node, path):
+        from .reading import _group
+
+        _, aliases = self.structures[path]
+        if len(aliases.get(node.pos, ())) != 3:
+            return None
+        text = self.files[path]["text"]
+        command = _CONTROL_WORD.match(text, node.pos)
+        arg = _group(text, command.end(), node.pos + node.len)
+        label = text[arg[0]:arg[1]].strip() if arg else ""
+        if re.fullmatch(r"[^{}\\%\s]+", label):
+            return label
+        self.diagnostic("warning", "unresolved_environment_alias_label",
+                        "The environment alias's label argument is not literal.", self.node_span(path, node))
+        return None
 
     def emit_math(self, node, path, parent, sections):
         block = self.make_block("equation", path, node.pos, node.pos + node.len,
@@ -930,8 +1265,7 @@ class _ProjectParser:
             self.metadata(child, path, block["key"], sections)
         return block["key"]
 
-    def emit_bibliography_entries(self, node, path, parent, sections):
-        children = node.nodelist or []
+    def emit_bibliography_entries(self, children, path, parent, sections):
         entries = [(i, child) for i, child in enumerate(children)
                    if isinstance(child, LatexMacroNode) and child.macroname == 'bibitem']
         text = self.files[path]['text']
@@ -1002,7 +1336,7 @@ class _ProjectParser:
                 self.metadata(buffered, path, target, sections)
             buffer, begin, end, meaningful = [], None, None, False
 
-        for node in nodes:
+        for index, node in enumerate(nodes):
             if isinstance(node, LatexMacroNode) and node.macroname in _DECLARATIONS:
                 flush()
                 continue
@@ -1010,7 +1344,7 @@ class _ProjectParser:
                 flush()
                 self.process(node.nodelist or [], path, owner, sections, body=True)
                 continue
-            if isinstance(node, LatexMacroNode) and node.macroname in {"input", "include"}:
+            if isinstance(node, LatexMacroNode) and node.macroname in _INCLUDE_DIRECTIVES:
                 flush()
                 target = self.include_targets.get((path, node.pos))
                 if target in self.files:
@@ -1051,8 +1385,19 @@ class _ProjectParser:
                     last_anchor = block["key"]
                     self.metadata(node, path, last_anchor, sections)
                 block["source_role"] = "bibliography"
-                self.emit_bibliography_entries(node, path, block['key'], sections)
+                self.emit_bibliography_entries(node.nodelist or [], path, block['key'], sections)
                 continue
+            if isinstance(node, LatexMacroNode) and node.macroname == "thebibliography":
+                children = nodes[index + 1:]
+                markers = [child.macroname for child in children if isinstance(child, LatexMacroNode)]
+                if "bibitem" in markers and not ({"endthebibliography"} | _SECTIONS.keys()) & set(markers):
+                    flush()
+                    stop = children[-1].pos + children[-1].len
+                    block = self.make_block("paragraph", path, node.pos, stop,
+                                            self.parent(owner, sections), "thebibliography")
+                    block["source_role"] = "bibliography"
+                    self.emit_bibliography_entries(children, path, block["key"], sections)
+                    return
             if isinstance(node, LatexEnvironmentNode) and self.kind_of_environment(node.environmentname):
                 flush()
                 last_anchor = self.emit_environment(node, path, self.parent(owner, sections), sections)

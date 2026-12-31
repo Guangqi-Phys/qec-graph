@@ -10,9 +10,11 @@ QEC Graph 保存原始来源、从来源抽取的图，以及带版本的研究�
 ## 本页目录
 
 - [工作区保存什么](#工作区保存什么)
-- [四种图如何配合](#四种图如何配合)
+- [五种图如何配合](#五种图如何配合)
 - [研究记录类型](#研究记录类型)
 - [按关键词、来源或结构化字段检索](#按关键词来源或结构化字段检索)
+- [探索 DataGraph](#探索-datagraph)
+- [探索 AlgebraGraph](#探索-algebragraph)
 - [AI proposals](#ai-proposals)
 - [读取和复现查询结果](#读取和复现查询结果)
 
@@ -36,23 +38,36 @@ QEC Graph 保存原始来源、从来源抽取的图，以及带版本的研究�
 数学检查和语义审核携带独立证据。Lean 在 0.6.x 中延期；任何实验 Lean fixture
 都不是验证结论。[图语义和数据契约](../design/DESIGN.zh-CN.md#4-数据契约)
 
-## 四种图如何配合
+## 五种图如何配合
 
-SourceGraph 提供文档层级与精确来源位置；LemmaGraph 组织定义、假设、陈述、证明文字
-及依赖关系；DataGraph 将 QEC 对象与具体呈现、实验条件和报告结果关联；ThoughtsGraph
-保存问题的重要性、论文采用的思路以及遗留的问题。它们共享来源版本和对象身份，
-不是四套各自维护的数据库。
+SourceGraph 提供文档层级、原文与精确来源位置，包含定义、假设、证明、公式和正文中的
+一般提及。LemmaGraph 只列出可识别的 TeX 写法中原文明确声明的定理（Theorem）、
+引理（Lemma）、推论（Corollary）和猜想（Conjecture）。收录不要求有证明或经过验证。
+正文中的一般提及和仅由 AI 提议的内容不收录。LemmaGraph 条目保留声明本身，证明文字可在
+SourceGraph 阅读。
+
+控制台从选定的发布版本读取原文，识别定理环境、作者通过
+`\newtheorem` 声明的别名、`\proclaim` 和部分手排标题。打开来源证据可核对声明原文和行号。
+手排声明的抽取状态为 `proposed`。在类型菜单选择“猜想”，可将筛选后的页面
+`#search/lemma/conjecture` 存为书签。输入 `Theorem 12` 或 `Conjecture 2` 可匹配原文明确写出的对应标题，
+同号的不同声明分别保留。由 TeX 自动排版、未写在源码中的编号不参与编号匹配。
+新导出的 `lemmagraph.json` 使用同一规则。历史快照保持原样。
+
+DataGraph 汇集码实例、错误模型与硬件，在身份可确定时合并跨论文的提及并保留原文位置。
+AlgebraGraph 收录论文报告的码距、译码与电路优化方法及其实现证据。ThoughtsGraph 保存问题的重要性、
+论文采用的思路以及遗留的问题。五种图共享来源版本与对象身份。
 
 ```mermaid
 flowchart LR
-    T["ThoughtsGraph：问题与思路"] -->|"相关记录"| D["DataGraph：对象与条件"]
+    T["ThoughtsGraph：问题与思路"] -->|"相关记录"| D["DataGraph：码、噪声与硬件"]
+    A["AlgebraGraph：算法"] -->|"来源证据"| S
     T -->|"原文引用"| S["SourceGraph：文本与版本"]
     D -->|"来源证据"| S
-    L["LemmaGraph：陈述与依赖"] -->|"陈述和证明区间"| S
+    L["LemmaGraph：定理、引理、推论与猜想"] -->|"声明区间和上下文"| S
 ```
 
 例如，要理解某个 decoder 的改进，可以从 ThoughtsGraph 的动机与方法出发，在
-DataGraph 核对实验、噪声与度量，再通过 LemmaGraph 查看涉及的数学陈述。
+AlgebraGraph 核对算法，在 DataGraph 核对报告的码和噪声，再通过 LemmaGraph 查找原文明确声明的结果。
 整个过程都能回到 SourceGraph 阅读原文。图中箭头表示阅读路径；实际记录的依赖或关联
 以显式、带证据的关系为准。
 
@@ -200,6 +215,8 @@ MCP 的 research profile 与 `qec-graph query-tool` 提供同一套只读工具�
 | 读取上下文或跟踪图关系 | `qec_get_context`、`qec_trace` | 传精确 ID 和可选的记录 `revision`。可以限定深度或关系类型。 |
 | 过滤码实例 | `qec_query_codes` | 用 `n_min`/`n_max` 过滤码大小。硬距离界需指定 metric ID 和 sector（默认 `joint`）。默认 `verified` 策略要求当前界证据，并接受精确 `metric_revision`。`source_reported` 策略的硬距离过滤要求 `metric_revision`。 工作区的 `source_reported` 硬筛选还要求距离估计绑定该码的校验矩阵表示，并引用当前来源投影中的区间。 |
 | 查找性能点 | `qec_query_performance` | 按 `code_id`、`decoder_id`、`noise_model_id` 或 `metric_id` 过滤。`complete_only: true` 只取满足必需上下文的点。坐标选择支持精确或最近报告点，并返回实际报告坐标。 |
+| 探索码、噪声模型与硬件 | `qec_query_datagraph` | 查看实体并对其原文提及分页。 |
+| 探索论文报告的方法 | `qec_query_algebragraph` | 按类别、名称、码或来源版本缩小范围，并查看实现证据。 |
 | 检查工作区状态 | `qec_status` | 传 `{}`，读取最新运行状态及连接的固定知识 release。运行报告缺失或格式错误时 `operational_status` 为 `null`，固定 release 及其覆盖仍返回。 |
 
 例如，导入自带论文后搜索 HGP。
@@ -229,6 +246,65 @@ qec-graph query software --workspace . --query Stim --limit 5
 距离过滤前检查 metric、sector、界方向和证据策略。性能比较前，先比较返回的
 metric 定义、实验和曲线修订、噪声、解码器及未解决条件。
 [导入和审核记录](advanced-usage.zh-CN.md#管理-obsidian-vault-和研究记录)
+
+## 探索 DataGraph
+
+用 `qec-graph query datagraph` 或 MCP 工具 `qec_query_datagraph` 查询固定 release。
+默认实体视图只涵盖码实例、错误模型与硬件，对应 `code`、`noise_model` 和 `hardware`。
+明确的码身份和保守规范化的名称
+可以将不同论文的提及归在同一实体下。实体列表省略仅有 `[[n,k,d]]` 等参数的提及和
+一般码族。每个实体都保留匹配提及的原文位置。
+
+用 `--mention-limit`（1–100，默认 5）和 `--mention-offset`（默认 0）对实体的
+证据分页。对应的 MCP 字段为 `mention_limit` 和 `mention_offset`。继续查看时，
+用实体 ID 选中同一实体，并将该实体的 `mention_continuation` 用作下一页偏移。
+普通 `limit` 和 `offset` 对结果分页。
+
+默认视图读取已发布的 `datagraph-v5` 投影。在可写工作区正常运行
+`qec-graph sync` 会补建投影。重新连接至新 release 即可查询更新后的索引。
+查询只读取已发布的产物。归档来源、旧发布、AI 抽取记录和人工整理记录继续沿用
+原来的访问入口。使用 `query datagraph --legacy` 或传 MCP 参数
+`graph: "legacy"` 可查看历史证据。原有的 `kind=performance` 也走这一视图。
+经验证的码距界和绑定实验的性能记录仍可通过 `qec_query_codes` 与
+`qec_query_performance` 查询。
+
+## 探索 AlgebraGraph
+
+用 `qec-graph query algebragraph` 或 `qec_query_algebragraph` 查看
+论文报告的 `distance`、`decoder` 和 `circuit_optimization` 方法。
+用 `query` 搜索名称或原文中的简称，用 `code` 按精确码标签筛选，用 MCP
+的 `names` 或重复传入 CLI 的 `--name` 指定比较对象的精确标签。
+
+| 视图 | 返回内容 |
+| --- | --- |
+| `list` | 方法的原文提及与研究记录，含 ID。 |
+| `stats` | 按标签、来源类型与来源版本统计，并汇总适用性与实现状态。 |
+| `compare` | 按标签分组，附示例 ID 与报告条件。 |
+| `evidence` | 来源区间、引文和研究记录修订。 |
+| `implementation` | 各个匹配方法在具体论文版本中的实现证据。 |
+
+`applies_to` 记录论文声明的适用性，`used_with` 记录具体使用情况。
+适用性缺失时保留为未知。电路优化条目要求原文明确指出优化方法。原有的
+DataGraph 译码、码距或实现查询继续通过 AlgebraGraph 路由。
+[CLI 示例和实现工作流](advanced-usage.zh-CN.md#查看方法实现)
+
+从源码目录导出可离线打开的 HTML 目录。将 `$release_id` 设为要查看的机器发布 ID。
+
+```sh
+python tools/report_datagraph.py --machine ./machine --release "$release_id" --out build/datagraph.html
+```
+
+搜索名称、原文简称、码或论文标题，勾选 2 到 4 项后点 **Compare selected**。
+切换筛选条件时会保留选择。点 **View** 可逐条核对论文位置、引文与实现来源。
+目录内含来源片段，保存在机器目录和个人笔记目录之外。更新数据后需重新导出。
+
+可选参数 `--assessments FILE` 只在 HTML 报告中附上待审核的复现说明。
+JSON 文件的 `format` 为 `qecgraph.method-assessments/1`，`release` 为精确发布 ID。
+`items` 数组每项需提供 `method_id`、对应的 `evidence_id`、英文 `reason`、
+文件标签或 null 值的 `artifact`，以及 `status`。状态可选 `reference_found`、
+`insufficient_evidence`、`needs_review` 或 `independent_reproduction`。
+导出器只接受尚未确认实现的方法，校验匹配的 ID。文件标签仅作文字展示，
+附加说明不会替换机器证据，也不会触发代码执行。
 
 ## AI proposals
 
@@ -301,7 +377,7 @@ MCP 连接在启动时固定知识 release。`sync` 后重新连接以读取新�
 
 ### 文档阅读 profiles
 
-Workspace MCP 默认使用八个 `research` 工具。`qec_fetch` 接受精确 `identifier`，以及 `view: "outline"`、
+Workspace MCP 默认使用 `research` profile。`qec_fetch` 接受精确 `identifier`，以及 `view: "outline"`、
 `"raw"` 或 `"reading"`。目录用 `limit`/`offset` 分页，来源范围用原始 Unicode
 `char_start`/`char_end`。论文分别返回登记源文件，保留 include 边界；章节返回
 到下一个章节边界的连续文本，包括子章节。精确 `source_version_id` 不回退版本。

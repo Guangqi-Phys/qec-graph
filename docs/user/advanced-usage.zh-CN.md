@@ -10,6 +10,7 @@
 
 - [安装选项](#安装选项)
 - [试运行自带论文](#试运行自带论文)
+- [使用本地浏览器控制台](#使用本地浏览器控制台)
 - [维护工作区](#维护工作区)
 - [退出码和脚本输出](#退出码和脚本输出)
 - [管理 Obsidian vault 和研究记录](#管理-obsidian-vault-和研究记录)
@@ -87,6 +88,83 @@ qec-graph query search HGP --workspace "$workspace" --limit 2
 [如何读取和复现查询](data-and-search.zh-CN.md#读取和复现查询结果)
 
 把 `[ai].max_parallel_packages` 设为小值（例如 `2`），可以让 `sync` 并发准备多个文献包。只有 AI 调用重叠；registry 发布和输入消费仍保持串行。
+
+## 使用本地浏览器控制台
+
+安装 Python 包后启动控制台，并打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。
+可用 `--port` 更改本机端口。
+
+```sh
+python -m qecgraph.console --workspace "$HOME/Workspace/QEC-database"
+```
+
+工作区是可写的主库。从源码检出目录启动时，控制台会使用现有的
+`test-sources/arxiv-sources/manifest.json`。可用 `--manifest PATH` 选择其他清单。
+独立测试集单独列出，只有显式勾选并确认导入的包才会按常规归档和发布流程复制到主库。
+浏览本地库和测试集无需访问 arXiv。
+
+在「总览」点击论文库或五张图谱的卡片即可检索，也可以从侧栏「快速访问」直接打开。
+按 `⌘K` 或 `Ctrl+K` 搜索当前所选库的论文和图谱。右上角的刷新按钮重新读取本地工作区，
+「增量更新」才会打开 arXiv 采集确认框。浏览器会记住深浅主题、总览的卡片或列表布局，
+以及桌面侧栏的展开状态。手机上可用左上角按钮打开导航。
+
+下面的命令可浏览单独的只读机器发布。将 `RELEASE_ID` 替换为发布哈希。
+省略 `--reference-release` 时读取参考机器目录的当前发布。
+
+```sh
+python -m qecgraph.console --workspace "$HOME/Workspace/QEC-database" \
+  --reference path/to/machine --reference-release RELEASE_ID
+```
+
+在「图谱检索」选择「主库」或「独立测试快照」后，可以检索标题和登记原文、按图谱条目类型筛选，
+并打开引用的原文区间。在 LemmaGraph 可搜索 `Conjecture 2` 等原文明确写出的标题，
+并打开声明原文及行号。AlgebraGraph 支持 `MWPM` 等方法别名，可按码距、译码和电路优化方法筛选。切换到「统计对比」可查看同名条目的证据数、论文版本数、声明适用的码、
+文中使用的码和实现来源。点击名称查看示例证据。统计只覆盖当前检索结果，
+不据此判断算法优劣。控制台读取所选发布中的记录、来源快照和证据。
+
+可从「总览」或「arXiv 采集」手动启动任务。即使正在浏览只读快照，采集也只写入主库。
+默认 QEC 范围在全站标题和摘要中匹配量子纠错术语。
+`quant-ph` 范围包含量子物理分类及交叉分类条目，全站范围覆盖所选时段的所有学科。
+可启动增量更新、选择 1991 年至当前年份的 UTC 日历年，或指定包含首尾日期的 UTC
+区间。采集窗口最多到当前 UTC 分钟。首次增量更新回查七天，后续从该范围上次已完成
+检查点向前重叠三天，以覆盖较晚出现的条目。
+
+每批可处理 1–100 篇论文，arXiv 任务默认为 10 篇。达到上限且仍有待处理论文时，
+任务暂停，可以在「任务记录」继续已保存的窗口并跳过已入库的版本。arXiv 分页不完整
+或不稳定、源包不可用或解析失败时，任务记录会显示失败或部分完成。仅完整完成的
+增量更新推进对应范围的检查点。取消任务保留已归档的原件和已发布的数据。
+导入由归档流程和本地解析器完成，全程不调用 AI。
+
+控制台保留与原包版本号匹配的 arXiv 标题、作者和提交时间。仅在来源唯一且无冲突时，
+才用这些信息补齐缺失标题或作者。可按原文姓名及 arXiv 作者列表搜索。首次提交时间与发表日期分开显示。
+原包请求返回 HTTP 404 时，控制台核对 arXiv 同一版本的撤回说明。无法确认时仍标为下载失败，
+保留任务中的书目信息，不自动改用旧版。仅有 PDF、
+PostScript 或无法定位可读 TeX 正文的包保留原件，任务会标出原因。
+
+按年导入后可用 `python tools/audit_console_import.py --workspace ~/Workspace/QEC-database --first 1991 --last 2000`
+核对分页、登记、原包哈希和图谱。对于保留了 Atom 元数据的记录，还会核对台账、已登记的原包
+和论文 arXiv 字段中的提交时间、标题和作者名单。每年的 `submission_records` 不计缺少 Atom
+元数据的旧记录。可用 `--release` 指定发布版本。返回码 2 表示报告中有
+需要核查的项目，包括已归档但未解析的原件。检索范围由所选关键词决定。
+
+[配置 Codex GPT-6.2 Sol](workspace.zh-CN.md#codex-cli) 后，在主库打开已解析论文，
+点击「运行 AI 提取」。确认后只发送这篇论文的原文证据。四项任务分别抽取定理、假设、
+数据和研究思路。「任务记录」会列出未完成的项目和原因。服务中断或发布变化后，重新打开
+论文即可补做缺失项。只读参考快照不会运行抽取。
+
+控制台默认写入 `~/Workspace/QEC-database`。总览显示主库的绝对路径。
+原包保存在 `archive/blobs/sha256/`，原始文件名和时间保存在 `archive/receipts/`。
+当前发布指针是 `machine/CURRENT.json`，任务进度保存在 `.qecgraph/console/tasks.sqlite3`。
+工作区内 `.qecgraph/reference/` 的参考快照只读。启动时不会自动覆盖或合并以前的项目内数据库。
+
+在「任务记录」中点击原因旁的篇数，可以筛选受影响的论文、核对报错位置和原始诊断。
+重试会按批量上限重新解析已有归档，下载失败的原件会重新请求。
+原件预览可显示 TeX 原文或 dvips PostScript 的近似文本。预览不会执行文档代码，也不会生成图谱。
+
+控制台进程串行请求 arXiv，每两次请求至少间隔三秒。请遵循 arXiv 的访问限制设置
+采集时段和批次。
+[arXiv API 用户手册](https://info.arxiv.org/help/api/user-manual.html) ·
+[arXiv API 使用条款](https://info.arxiv.org/help/api/tou.html)
 
 ## 维护工作区
 
@@ -234,8 +312,39 @@ qec-graph context "$identifier" --workspace "$workspace" --depth 2
 ```
 
 `show` 和 `context` 使用精确结果 ID。`deps` 和 `impact` 遍历已登记的图依赖。
-传 `--release` 把查询固定到特定工作区 release。这些命令返回与工作区 MCP 工具
+传 `--release` 把查询固定到特定工作区 release。这些命令返回与工作区 MCP 的研究工具
 相同的 JSON envelope 和证据范围。
+
+### 查看方法实现
+
+用 `query algebragraph` 查找与论文版本绑定的方法 ID，并比较精确标签。
+MCP 工具 `qec_query_algebragraph` 提供相同的只读视图。
+[AlgebraGraph 视图与筛选条件](data-and-search.zh-CN.md#探索-algebragraph)
+
+```sh
+qec-graph query algebragraph --workspace . --kind decoder --query MWPM --code 'Surface codes'
+qec-graph query algebragraph --workspace . --kind decoder --view compare \
+  --name 'Minimum-weight perfect matching' --name 'Union-find'
+qec-graph query algebragraph --workspace . --view implementation --identifier "$method_id"
+```
+
+将 `method_id` 设置为列表返回的精确方法 ID。`author_reference` 返回论文引用的实现链接。
+`author_listing` 返回已登记的代码原文。`needs_attribution` 表示证据尚未确认归属哪个方法。
+`not_found` 表示在已登记来源中未找到实现证据。查询不会打开外部链接或执行代码。
+`independent_reproduction` 表示随包提供的独立复现，代码绑定到精确的论文版本和来源区间。
+[可运行的复现示例](../../qecgraph/reproductions/README.md)
+
+在可写工作区运行 `ai implement`，先核对可用的实现证据，在论文细节充分时起草代码和测试。
+
+```sh
+qec-graph ai implement --workspace . --all --dry-run
+qec-graph ai implement --workspace . --method-id "$method_id"
+```
+
+`--dry-run` 报告处理决定，不写入或发送模型请求。`--all` 在配置的 AI 预算内处理待办方法。
+调用模型需要启用并配置 provider，同时显式设置 `[ai].allow_source_upload = true`。
+工作流保留可用的作者证据，将归属待确认的证据留给审核，并可返回 `insufficient_evidence`。
+`agent_proposed` 包含未执行的代码和测试，不具有 `verified` 状态。
 
 ## 复现检查
 

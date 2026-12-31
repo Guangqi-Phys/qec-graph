@@ -1,0 +1,8 @@
+[book]
+title = "QEC Graph"
+subtitle = "Epistemic Infrastructure for Scientific Knowledge"
+tagline = "Provenance, Layered Evidence, and Human–AI Co-Reading — From Quantum Error Correction to Any Rigorous Discipline"
+edition = "First Edition"
+date = "November 2026"
+repository = "https://github.com/Guangqi-Phys/qec-graph"
+license = "MIT License"

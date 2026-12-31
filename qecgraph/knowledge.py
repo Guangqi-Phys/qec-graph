@@ -93,7 +93,7 @@ class KnowledgeView:
                     item.update(path=source['path'], lines=[source['line_start'], source['line_start'] + SourceLines(excerpt).line_at(max(0, len(excerpt) - 1)) - 1],
                                 char_range=[source['char_start'], source['char_start'] + len(excerpt)])
             for field in ('review_status', 'match', 'authors', 'year', 'topics', 'arxiv_id', 'matched_occurrence_id',
-                          'arxiv_id_source', 'arxiv_candidates'):
+                          'arxiv_id_source', 'arxiv_candidates', 'arxiv_title', 'arxiv_authors', 'arxiv_submitted_at'):
                 if field in row:
                     item[field] = row[field]
             compact.append(item)
@@ -167,6 +167,33 @@ class KnowledgeView:
                 **({'resource_uri': self.session._resource_uri(node['id'])}
                    if node['id'] in self.session._source_nodes else {})}
 
+    @staticmethod
+    def _apply_arxiv_submission(paper, materials, candidates):
+        if len(candidates) != 1:
+            return
+        identifier = candidates[0]
+        base = re.sub(r'v[1-9][0-9]*$', '', identifier)
+        if base == identifier or paper['arxiv_id'] not in (identifier, base):
+            return
+        matches = defaultdict(list)
+        for digest, material in materials:
+            for submission in material.get('arxiv_submissions', ()):
+                if submission['id'] == identifier:
+                    matches[canonical(submission)].append((digest, submission))
+        if len(matches) != 1:
+            return
+        agreeing = next(iter(matches.values()))
+        submission = agreeing[0][1]
+        evidence = {'status': 'arxiv_submission', 'arxiv_id': identifier,
+                    'archive_sha256s': sorted({digest for digest, _ in agreeing})}
+        for field, value in (('arxiv_title', submission['title']),
+                             ('arxiv_submitted_at', submission['published']),
+                             ('arxiv_authors', submission['authors']),
+                             ('title', submission['title']), ('authors', submission['authors'])):
+            if not paper.get(field) and value:
+                paper[field] = copy.deepcopy(value)
+                paper['field_evidence'][field] = copy.deepcopy(evidence)
+
     @cached_property
     def papers(self):
         from .source.metadata import arxiv_identity, literal_metadata
@@ -175,6 +202,9 @@ class KnowledgeView:
         for _, proposal in current_proposals(self.session.registry, self.session.state, skills={'extract_thoughts'}):
             if proposal.get('paper'):
                 proposals[proposal['source_version_id']].append(proposal)
+        materials = defaultdict(list)
+        for digest, material in self.session.state.get('materials', {}).items():
+            materials[material.get('source_version_id')].append((digest, material))
         papers = {}
         for version_id, document in self.documents.items():
             version = self.version(version_id)
@@ -205,13 +235,14 @@ class KnowledgeView:
                 if value:
                     result[field] = value
                     result['field_evidence'][field] = {'status': 'user_confirmed'}
-            names = sorted({name for m in self.session.state.get('materials', {}).values()
-                            if m.get('source_version_id') == version_id for name in m.get('original_names', [])})
+            names = sorted({name for _, material in materials[version_id]
+                            for name in material.get('original_names', ())})
             arxiv_id, origin, candidates = arxiv_identity(version.get('canonical_url'), names)
             result['arxiv_id'] = arxiv_id
             result['arxiv_id_source'] = origin
             result['arxiv_candidates'] = [{'id': item, 'url': 'https://arxiv.org/abs/' + item,
                                            'status': 'filename_candidate'} for item in candidates]
+            self._apply_arxiv_submission(result, materials[version_id], candidates)
             result['title'] = result['title'] or (names[0] if names else document['title'])
             result['year'] = int(result['published_date'][:4]) if result['published_date'] else None
             papers[version_id] = result
@@ -253,7 +284,8 @@ class KnowledgeView:
         rows = []
         for paper in self.papers.values():
             text = ' '.join([paper['title'], *paper['authors'], *paper['topics'],
-                             paper['arxiv_id'] or '', *(candidate['id'] for candidate in paper['arxiv_candidates'])])
+                             paper['arxiv_id'] or '', paper.get('arxiv_title', ''), *paper.get('arxiv_authors', ()),
+                             *(candidate['id'] for candidate in paper['arxiv_candidates'])])
             if wanted and not wanted <= set(terms(text)):
                 continue
             if args.get('year') is not None and paper['year'] != args['year']:
@@ -261,7 +293,8 @@ class KnowledgeView:
             if args.get('topic') and args['topic'].casefold() not in ' '.join(paper['topics']).casefold():
                 continue
             rows.append({k: paper[k] for k in ('id', 'source_version_id', 'title', 'authors', 'year',
-                                              'topics', 'arxiv_id', 'arxiv_id_source', 'arxiv_candidates')})
+                                              'topics', 'arxiv_id', 'arxiv_id_source', 'arxiv_candidates',
+                                              'arxiv_title', 'arxiv_authors', 'arxiv_submitted_at') if k in paper})
         return self.session._paginate(rows, args, min(20, self.session.graph.max_results))
 
     def card(self, node):
@@ -271,7 +304,8 @@ class KnowledgeView:
         thoughts = [p for p in self.proposal_items.values() if p['source_version_id'] == version
                     and p['kind'] == 'research_thought_proposal']
         result = {k: paper[k] for k in ('id', 'title', 'authors', 'year', 'topics', 'link', 'arxiv_id',
-                                       'arxiv_id_source', 'arxiv_candidates')}
+                                       'arxiv_id_source', 'arxiv_candidates', 'arxiv_title', 'arxiv_authors',
+                                       'arxiv_submitted_at') if k in paper}
         result.update(view='card', source_version_id=version, abstract=(paper['abstract'] or '')[:1000],
                       sections=[{'id': r['id'], 'title': r['title']} for r in outline['results']],
                       thoughts=[{'id': p['id'], 'category': p['data']['category'],
@@ -401,7 +435,7 @@ class KnowledgeView:
                 raise ToolError('INVALID_ARGUMENT', 'Select an exact source file for character ranges')
             return {**self.summary(node), 'view': view,
                     'files': [self.fetch({'identifier': f['id'], 'view': view}) for f in self._document_files(node)],
-                    'reading_scope': 'Complete registered source files; TeX includes/macros are not expanded'}
+                    'reading_scope': self._reading_scope(node, full=True)}
         version = node['provenance']['source_version_id']
         file = node if node['kind'] == 'source_file' else self.files[(version, node['source']['path'])]
         text = self.file_text(file)
@@ -426,9 +460,16 @@ class KnowledgeView:
                 **({'fragment_context': self.fragment_context(node, raw)} if node['kind'] != 'source_file' else {}),
                 'content_sha256': hash_text(raw), 'complete_unit': (start, end) == (unit_start, unit_end),
                 'unit_range': [unit_start, unit_end], 'included_source_paths': external,
-                'reading_scope': 'Continuous source range; included files remain separate',
+                'reading_scope': self._reading_scope(self.documents[version], full=False),
                 'truncated': end < unit_end or start > unit_start,
                 'continuation': end if end < unit_end else None}
+
+    @staticmethod
+    def _reading_scope(document, *, full):
+        if document['data'].get('prepared', {}).get('authority') == 'prepared_entry':
+            return 'Prepared article and bibliography' if full else 'Continuous range of the prepared document'
+        return ('Complete registered source files; TeX includes/macros are not expanded' if full
+                else 'Continuous source range; included files remain separate')
 
     @cached_property
     def proposal_items(self):
@@ -680,7 +721,7 @@ class KnowledgeView:
 
 
 RESEARCH_TOOLS = ('qec_list_papers', 'qec_search', 'qec_fetch', 'qec_get_context', 'qec_query_codes',
-                  'qec_query_performance', 'qec_trace', 'qec_status')
+                  'qec_query_performance', 'qec_trace', 'qec_status', 'qec_query_datagraph', 'qec_query_algebragraph')
 GENERIC_TOOLS = frozenset({'search', 'fetch'})
 
 

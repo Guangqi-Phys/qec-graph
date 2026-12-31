@@ -1,0 +1,77 @@
+{
+  "format": "qecgraph.paper-reproduction/1",
+  "kind": "decoder",
+  "name": "Single-Z recovery by forced row and column matching",
+  "title": "Fault-tolerant thresholds for the surface code in excess of 5% under biased noise",
+  "original_package_name": "1907.02554v1",
+  "release_id": "d3a8b42f9eccb2e87d1ed305d8c925dd1e54f18fe6806faf142e19f6aabcad45",
+  "source_version_id": "source:local:84135d6dcb38c88a03474e1abc1846ad43b8618ed89732ed468d356efc248b30",
+  "snapshot_id": "519eb59ff325dd8dc26f38d7a3654d1525c4529a12d22e8f2dd4d27c3798e84a",
+  "coordinate_system": "unicode_codepoints_half_open; lines_1based_inclusive",
+  "implementation": {
+    "kind": "independent_reproduction",
+    "path": "qecgraph/reproductions/tailored_surface_single_z.py",
+    "sha256": "d5a24c16f1079cbd4c926d1e127bb6f8484990a6816f30e1a38dec4afdfd7c0c",
+    "entrypoint": "qecgraph.reproductions.tailored_surface_single_z:recover_single_z"
+  },
+  "original_implementation": {
+    "status": "not_found_in_registered_source",
+    "scope": "Executable listing for this exact small example in the inspected registered evidence."
+  },
+  "evidence": [
+    {
+      "role": "geometry",
+      "path": "entry.tex",
+      "file_sha256": "ca6c7d9d2c7e4259efa4374e6759a289ebe72e2ceb5537fcd1f643c719b9af65",
+      "char_start": 6561,
+      "char_end": 7370,
+      "line_start": 88,
+      "line_end": 92,
+      "original": {
+        "path": "ms.tex",
+        "byte_start": 6561,
+        "byte_end": 7370
+      }
+    },
+    {
+      "role": "pure_dephasing",
+      "path": "entry.tex",
+      "file_sha256": "ca6c7d9d2c7e4259efa4374e6759a289ebe72e2ceb5537fcd1f643c719b9af65",
+      "char_start": 8196,
+      "char_end": 8788,
+      "line_start": 100,
+      "line_end": 106,
+      "original": {
+        "path": "ms.tex",
+        "byte_start": 8196,
+        "byte_end": 8788
+      }
+    },
+    {
+      "role": "boundary_recovery",
+      "path": "entry.tex",
+      "file_sha256": "ca6c7d9d2c7e4259efa4374e6759a289ebe72e2ceb5537fcd1f643c719b9af65",
+      "char_start": 10543,
+      "char_end": 11119,
+      "line_start": 123,
+      "line_end": 126,
+      "original": {
+        "path": "ms.tex",
+        "byte_start": 10543,
+        "byte_end": 11119
+      }
+    }
+  ],
+  "scope": {
+    "code": "Tailored surface code",
+    "input": "Defect vertices for a 4-by-4 periodic grid. The grid size is an illustrative choice."
+  },
+  "limitations": [
+    "Perfect measurements and pure dephasing. Only zero or one Z fault is supported.",
+    "No general matching solver, finite-bias decoding or threshold estimate. The cited matching library is a component of the full experiment."
+  ],
+  "source_map": {
+    "asset_path": "_qecgraph_prepared/source-map.json",
+    "sha256": "4ca6441677c974453a4dbd471668abbb480933f5226fa1ce54d6296cace442d6"
+  }
+}

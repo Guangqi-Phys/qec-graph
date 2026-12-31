@@ -1,16 +1,29 @@
-"""Strict UTF-8 projections for explicitly declared single-byte TeX encodings."""
+"""Strict UTF-8 projections for explicitly identified TeX encodings."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from hashlib import sha256
 import re
+from typing import NotRequired, TypedDict
 
 from ..core.errors import PackageError
 
 _CODECS = {
     'utf8': 'utf-8', 'utf-8': 'utf-8',
     'latin1': 'iso-8859-1', 'iso-8859-1': 'iso-8859-1',
+    'latin2': 'iso-8859-2', 'iso-8859-2': 'iso-8859-2',
     'latin9': 'iso-8859-15', 'iso-8859-15': 'iso-8859-15',
     'ansinew': 'cp1252', 'cp1252': 'cp1252', 'windows-1252': 'cp1252',
+    'macroman': 'mac_roman', 'mac-roman': 'mac_roman', 'mac_roman': 'mac_roman',
+    'gbk': 'gbk', 'big5': 'big5', 'big-5': 'big5',
+    'shift_jis': 'shift_jis', 'shift-jis': 'shift_jis', 'shiftjis': 'shift_jis', 'sjis': 'shift_jis',
+}
+# Strict GBK and Big5 single-byte characters are ASCII. Shift-JIS also encodes
+# halfwidth kana and punctuation in one byte.
+_MULTIBYTE_CHARACTERS = {
+    'big5': re.compile(r'[^\x00-\x7f]'),
+    'gbk': re.compile(r'[^\x00-\x7f]'),
+    'shift_jis': re.compile(r'[^\x00-\x7f\uff61-\uff9f]'),
 }
 _DECLARATION = re.compile(
     rb'^[ \t]*%[ \t]*![ \t]*TeX[ \t]+encoding[ \t]*=[ \t]*([\w-]+)|'
@@ -31,7 +44,13 @@ def supported_encoding(name: str) -> bool:
     return name.lower() in _CODECS
 
 
-def project_encoding(raw: bytes, explicit: str | None = None) -> tuple[bytes, dict[str, str] | None]:
+class EncodingMapping(TypedDict):
+    encoding: str
+    original_sha256: str
+    multibyte_char_offsets: NotRequired[list[int]]
+
+
+def project_encoding(raw: bytes, explicit: str | None = None) -> tuple[bytes, EncodingMapping | None]:
     encoding = explicit or declared_encoding(raw)
     codec = _CODECS.get(encoding.lower()) if encoding else 'utf-8'
     if codec is None:
@@ -42,14 +61,23 @@ def project_encoding(raw: bytes, explicit: str | None = None) -> tuple[bytes, di
         raise PackageError('unsupported_encoding', 'TeX bytes are not UTF-8 or do not match the declared encoding') from exc
     if codec == 'utf-8':
         return raw, None
-    return text.encode('utf-8'), {'encoding': codec, 'original_sha256': sha256(raw).hexdigest()}
+    try:
+        reversible = text.encode(codec) == raw
+    except UnicodeEncodeError:
+        reversible = False
+    if not reversible:
+        raise PackageError('unsupported_encoding', 'TeX bytes do not round-trip in the declared encoding')
+    mapping: EncodingMapping = {'encoding': codec, 'original_sha256': sha256(raw).hexdigest()}
+    if multibyte := _MULTIBYTE_CHARACTERS.get(codec):
+        mapping['multibyte_char_offsets'] = [match.start() for match in multibyte.finditer(text)]
+    return text.encode('utf-8'), mapping
 
 
 def project_tex_files(
     files: dict[str, bytes], explicit: str | None = None,
-) -> tuple[dict[str, bytes], dict[str, dict[str, str]]]:
+) -> tuple[dict[str, bytes], dict[str, EncodingMapping]]:
     projected = dict(files)
-    mappings: dict[str, dict[str, str]] = {}
+    mappings: dict[str, EncodingMapping] = {}
     for path, raw in files.items():
         if path.lower().endswith('.tex'):
             projected[path], mapping = project_encoding(raw, explicit)
@@ -58,9 +86,12 @@ def project_tex_files(
     return projected, mappings
 
 
-def original_range(mapping, span):
-    """Single-byte codecs map Unicode codepoint offsets directly to raw byte offsets."""
+def original_range(mapping: EncodingMapping, span):
+    """Translate half-open Unicode codepoint ranges into original byte ranges."""
+    positions = mapping['multibyte_char_offsets'] if mapping['encoding'] in _MULTIBYTE_CHARACTERS else ()
+    start, end = span['char_start'], span['char_end']
     return {'path': span['path'], 'encoding': mapping['encoding'],
             'file_sha256': mapping['original_sha256'],
-            'byte_start': span['char_start'], 'byte_end': span['char_end'],
+            'byte_start': start + bisect_left(positions, start),
+            'byte_end': end + bisect_left(positions, end),
             'line_start': span['line_start'], 'line_end': span['line_end']}

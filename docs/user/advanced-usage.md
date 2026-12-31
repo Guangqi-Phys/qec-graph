@@ -10,6 +10,7 @@ For the install command, daily workflow, and MCP setup, start with the [README](
 
 - [Installation options](#installation-options)
 - [Try the bundled paper](#try-the-bundled-paper)
+- [Use the local browser console](#use-the-local-browser-console)
 - [Maintain a workspace](#maintain-a-workspace)
 - [Exit codes and script output](#exit-codes-and-script-output)
 - [Manage the Obsidian vault and research records](#manage-the-obsidian-vault-and-research-records)
@@ -94,6 +95,112 @@ response also identifies the fixed release and reports that more matches
 are available. [How to read and reproduce a query](data-and-search.md#read-and-reproduce-a-query-result)
 
 Set `[ai].max_parallel_packages` to a small value (for example `2`) to let `sync` prepare multiple packages concurrently. Only AI calls overlap; registry publication and input consumption remain serial.
+
+## Use the local browser console
+
+With the Python package installed, run the console and open
+[http://127.0.0.1:8765/](http://127.0.0.1:8765/). Use `--port` to choose a
+different loopback port.
+
+```sh
+python -m qecgraph.console --workspace "$HOME/Workspace/QEC-database"
+```
+
+The workspace supplies the writable main library. From the checkout, the
+console picks up `test-sources/arxiv-sources/manifest.json` if it exists.
+`--manifest PATH` selects another catalog. The test catalog is listed
+separately, and selecting packages for import copies their original bytes
+into the main library through the regular archive and publication workflow.
+The library and test catalog are available without contacting arXiv.
+
+Open the paper library or any of the five graphs from the overview or the
+sidebar shortcuts. Press `⌘K` or `Ctrl+K` to search across the selected
+library. The top bar refreshes local data. Use **增量更新** to review an
+arXiv update before starting it. The browser remembers the theme, grid or
+list layout, and desktop sidebar preference. On phones, use the top left
+button to open navigation.
+
+Use the following command to browse a separate read-only machine release.
+Replace `RELEASE_ID` with the release hash. Omit `--reference-release` to
+use that machine directory's current release.
+
+```sh
+python -m qecgraph.console --workspace "$HOME/Workspace/QEC-database" \
+  --reference path/to/machine --reference-release RELEASE_ID
+```
+
+Select the main library or the reference in graph search. Search titles and
+registered source text, filter graph entries by kind, and open the cited
+source range. In LemmaGraph, search an explicit source heading such as
+`Conjecture 2` and open the original declaration and line numbers.
+AlgebraGraph accepts method aliases such as `MWPM` and supports
+filters for distance, decoding and circuit optimization methods. The comparison view groups matches
+by name and kind, with evidence and paper version counts, stated applicability,
+observed use and implementation provenance. Open a name for example evidence.
+These counts do not rank performance. The console reads
+published records, source snapshots and evidence for the selected release.
+
+Start collection manually from the overview or the arXiv page. Collection
+writes to the main library even when viewing the read-only reference.
+The default QEC scope searches
+titles and abstracts across categories. The `quant-ph` scope covers Quantum
+Physics submissions including cross-lists, and the all-category scope covers
+the selected time window across arXiv. Choose an update, a UTC calendar year
+from 1991 through the current year, or an inclusive UTC date range. Windows
+are capped at the current UTC minute. A first update
+looks back seven days. Later updates overlap the last completed checkpoint
+for that scope by three days to pick up late metadata.
+
+Each run can process 1–100 papers. The default for arXiv tasks is 10. When
+the limit is reached with work pending, the task pauses. Resume from task
+history to continue its saved window and skip versions already imported.
+If arXiv returns incomplete or unstable pages, or a source package is
+unavailable or cannot be parsed, task history exposes the failure or partial
+result. Only a completed incremental update advances its scope checkpoint.
+Cancelling a task preserves archived originals and published releases.
+The archive and local parser handle imports without calling AI.
+
+The console retains arXiv titles, authors and submission times for matching
+versioned packages. An unambiguous submission can supply a missing title or
+author list. The original arXiv author list is searchable alongside the names
+read from TeX. The first submission time is separate from the publication date.
+After a source download returns HTTP 404 the console checks the exact version
+for a withdrawal notice in arXiv metadata. Unconfirmed failures remain
+download errors. Earlier versions are never silently substituted.
+The task explains when only a PDF, PostScript or a package without a readable
+TeX entry could be archived.
+
+After a yearly import, run `python tools/audit_console_import.py --workspace ~/Workspace/QEC-database --first 1991 --last 2000`
+to check pagination, registration, archive hashes and graphs. For rows with
+saved Atom metadata, it also checks the submission dates, title and author
+list against the ledger, registered package and visible arXiv fields.
+The yearly `submission_records` count excludes legacy rows without Atom data. Use `--release`
+to pin the machine revision. Exit code 2 indicates findings, including archived
+but unparsed papers. Coverage depends on the search terms selected.
+
+For [Codex GPT-6.2 Sol](workspace.md#codex-cli), open a processed paper in the main
+library and choose **运行 AI 提取**. Confirming sends evidence from that one paper.
+The job tracks theorems, assumptions, data and research thoughts. Check task
+history for incomplete steps. Reopen the paper to retry missing steps after
+an interruption or release change. The reference snapshot stays read-only.
+
+By default the console writes to `~/Workspace/QEC-database`. The overview
+shows the resolved path. Original packages live in `archive/blobs/sha256/`,
+with filenames and timestamps in `archive/receipts/`. The release pointer
+is `machine/CURRENT.json`. Task history is in `.qecgraph/console/tasks.sqlite3`.
+A comparison release under `.qecgraph/reference/` is read-only. A previous
+checkout-local database is never silently overwritten or merged at startup.
+
+Open a reason in task history to filter affected papers, inspect source locations
+and view diagnostics. Retry uses existing archives within the batch cap and
+downloads missing originals again. A preview may show original TeX or approximate
+dvips PostScript text, without publishing a graph or executing document code.
+
+The console spaces arXiv requests by at least three seconds and uses one
+connection at a time within the process. Use the selected date ranges and
+batch controls within arXiv's access limits.
+[arXiv API User's Manual](https://info.arxiv.org/help/api/user-manual.html) ·
+[arXiv API Terms of Use](https://info.arxiv.org/help/api/tou.html)
 
 ## Maintain a workspace
 
@@ -271,7 +378,43 @@ qec-graph context "$identifier" --workspace "$workspace" --depth 2
 Use an exact result ID for `show` and `context`. `deps` and `impact` traverse
 registered graph dependencies. Pass `--release` to pin the query to a particular
 workspace release. These commands return the same JSON envelope and evidence
-scope as the workspace MCP tools.
+scope as the research tools in the workspace MCP profile.
+
+### Inspect method implementations
+
+Find paper-specific method IDs and compare exact labels with `query algebragraph`.
+The same read views are available through `qec_query_algebragraph` in MCP.
+[AlgebraGraph views and filters](data-and-search.md#explore-algebragraph)
+
+```sh
+qec-graph query algebragraph --workspace . --kind decoder --query MWPM --code 'Surface codes'
+qec-graph query algebragraph --workspace . --kind decoder --view compare \
+  --name 'Minimum-weight perfect matching' --name 'Union-find'
+qec-graph query algebragraph --workspace . --view implementation --identifier "$method_id"
+```
+
+Set `method_id` to the exact method ID from the listing. `author_reference`
+reports a link cited by the paper. `author_listing` returns the registered code
+text. `needs_attribution` means that the evidence has yet to be matched to a
+method. `not_found` means the search of registered sources found no implementation
+evidence. Queries leave external links unopened and code unexecuted.
+`independent_reproduction` identifies bundled code linked to exact paper versions
+and source spans. [Runnable reproductions](../../qecgraph/reproductions/README.md)
+
+Use `ai implement` in a writable workspace to check available evidence first
+and draft code and tests when the paper provides enough detail.
+
+```sh
+qec-graph ai implement --workspace . --all --dry-run
+qec-graph ai implement --workspace . --method-id "$method_id"
+```
+
+`--dry-run` reports the decisions without writes or model requests. `--all`
+processes pending methods within the configured AI budget. Model requests require
+an enabled and configured provider and explicit `[ai].allow_source_upload = true`.
+The workflow keeps available author evidence, leaves uncertain attribution for
+review, and can report `insufficient_evidence`. An `agent_proposed` result
+contains unexecuted code and tests and carries no `verified` status.
 
 ## Reproduce the checks
 

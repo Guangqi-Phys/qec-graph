@@ -18,6 +18,7 @@ results so stale reports cannot be mistaken for a claim about the current code.
 | Recalculate/check preparation acceptance | `python tools/report_preparation.py --manifest test-sources/arxiv-sources/manifest.json --replay build/preparation-replay --cases validation/preparation_cases.json --out build/preparation-acceptance.json --check` |
 | Stable preparation material preservation | `python tools/compare_preparation.py --baseline /path/to/baseline-replay --current /path/to/current-replay --out build/preparation-comparison.json` |
 | Extract from a frozen v20 material | `python tools/extract_prepared.py build/prepared/paper --out build/extracted/paper.json` |
+| Replay the frozen corpus across pipeline stages | `python tools/reproduce_pipeline.py all --manifest test-sources/arxiv-sources/manifest.json --out build/pipeline-replay` |
 | End-to-end extraction and query reproduction | `python tools/reproduce.py --out build/reproduce` |
 | Direct reading / search / task context evidence | `python tools/reproduce_knowledge.py --out build/knowledge-synthetic.json --include-payloads` |
 | Registered real-source reading (read-only) | `python tools/reproduce_knowledge.py --machine /path/to/machine --out build/knowledge-real.json --include-payloads` |
@@ -48,6 +49,37 @@ Prepared extraction reuses the retained v20 materials. Run the extraction comman
 again with `--check` to verify the source units and any saved proposal citations
 offline. The [handoff review](../docs/reviews/review-2026-11-18-prepared-extraction/01-contract-gap-and-rollout.zh-CN.md)
 records the real-corpus comparison and the scientific acceptance status.
+
+For a full 48-input replay, use the same pinned support directories as the
+historical preparation command:
+
+```sh
+python tools/reproduce_pipeline.py all --manifest test-sources/arxiv-sources/manifest.json \
+  --out build/pipeline-replay --entries validation/preparation_entries.json \
+  --cases validation/preparation_cases.json --jobs 4 \
+  --support-dir build/compile-first/dependencies \
+  --support-dir build/compile-first/historical-revtex
+```
+
+Replace `all` with a stage name to run it in its own process.
+
+| Stage | Reads | Writes |
+|---|---|---|
+| `prepare` | Original packages, entry hints and pinned support files | `prepared/results.json` and material bundles |
+| `extract` | Preparation receipt and verified material bundles | `extraction.json` and checked per-paper JSON |
+| `publish` | Preparation receipt and verified material bundles | Scratch workspace and `publication.json` from `sync --prepared --no-human` |
+| `validate` | Publication receipt and its pinned workspace | `validation.json` |
+| `read` | Publication receipt and its fixed machine release | `reading.json` and `knowledge.json` |
+| `render` | Publication receipt and its fixed machine release | Generated notes and `rendering.json` |
+| `summary` | Stage reports | `summary.json` with per-paper outcomes and checked release bindings |
+
+The summary checks the SHA-256 of the extraction embedded in each published
+snapshot against the independent extraction receipt and requires prepared entry
+coordinates with only prepared reading files. The expected PDF control
+and partial materials retain their status. Exit 2 on `all` or `summary` indicates
+an unmet acceptance check. Exit 1 indicates a stage execution or report error. The
+replay makes no model calls. Reading checks are mechanical probes, with full-text
+budget limits reported separately.
 
 The full replay requires the external manifest and packages under
 `test-sources/arxiv-sources/`, plus the pinned support assets listed in the

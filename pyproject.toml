@@ -53,6 +53,8 @@ version = {attr = "qecgraph.__version__"}
 
 [tool.setuptools.package-data]
 "qecgraph" = ["catalog/*.json"]
+"qecgraph.reproductions" = ["*.binding.json"]
+"qecgraph.console" = ["assets/*.html", "assets/*.css", "assets/*.js"]
 "qecgraph.validators" = ["schemas/*.json"]
 "qecgraph.llm" = ["skills/*/*.md", "skills/*/*.json"]
 

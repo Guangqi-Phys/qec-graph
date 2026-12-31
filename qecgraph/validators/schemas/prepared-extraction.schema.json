@@ -6,7 +6,7 @@
   "required": ["schema", "rule_version", "input", "source", "semantic"],
   "properties": {
     "schema": {"const": "qecgraph.prepared_extraction/1"},
-    "rule_version": {"const": "prepared-extract-v1"},
+    "rule_version": {"const": "prepared-extract-v2"},
     "input": {"$ref": "#/$defs/input"},
     "source": {"$ref": "#/$defs/source"},
     "semantic": {
@@ -115,7 +115,7 @@
       "required": ["path", "layer", "sha256", "encoding", "chars", "bytes", "lines"],
       "properties": {
         "path": {"type": "string", "minLength": 1},
-        "layer": {"enum": ["original", "projected"]},
+        "layer": {"enum": ["original", "projected", "prepared"]},
         "sha256": {"$ref": "#/$defs/sha256"},
         "encoding": {"type": "string", "minLength": 1},
         "chars": {"$ref": "#/$defs/range"},

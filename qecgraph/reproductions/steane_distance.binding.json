@@ -1,0 +1,71 @@
+{
+  "format": "qecgraph.paper-reproduction/1",
+  "kind": "distance",
+  "name": "Exhaustive CSS enumeration",
+  "title": "Quantum Error Correction for Quantum Memories",
+  "original_package_name": "1302.3428v1",
+  "release_id": "95a65bd90c2ba48bb29e0a4e2ad64819cfd026b5962b3ce11beb288967fd39d4",
+  "source_version_id": "source:local:22dd456be3596fb1c19710da594789c777f28461f881a2f727fd71168e762a68",
+  "snapshot_id": "cfa3a663b90bfc81814242ef628f5710fb98c1cd48a4def6189133fede44964c",
+  "coordinate_system": "unicode_codepoints_half_open; lines_1based_inclusive",
+  "implementation": {
+    "kind": "independent_reproduction",
+    "path": "qecgraph/reproductions/steane_distance.py",
+    "sha256": "554b71d2ad49edda537484ad97f70427a8c11b0d18458fa5d22ab33d7c0c5f5a",
+    "entrypoint": "qecgraph.reproductions.steane_distance:compute_distance"
+  },
+  "original_implementation": {
+    "status": "not_found_in_registered_source",
+    "scope": "Registered source text and assets for this paper version, inspected locally."
+  },
+  "evidence": [
+    {
+      "role": "css_commutation_and_rank_conventions",
+      "path": "entry.tex",
+      "file_sha256": "68bdec0dfcf50138b52fccdbf0aed515aa5ab1463cdce89fb0e6a871d235116d",
+      "char_start": 41583,
+      "char_end": 43067,
+      "line_start": 302,
+      "line_end": 305,
+      "original": {
+        "path": "QEC04_springer.tex",
+        "byte_start": 32899,
+        "byte_end": 34383
+      }
+    },
+    {
+      "role": "checks_and_reported_code_distance",
+      "path": "entry.tex",
+      "file_sha256": "68bdec0dfcf50138b52fccdbf0aed515aa5ab1463cdce89fb0e6a871d235116d",
+      "char_start": 43068,
+      "char_end": 44042,
+      "line_start": 307,
+      "line_end": 314,
+      "original": {
+        "path": "QEC04_springer.tex",
+        "byte_start": 34384,
+        "byte_end": 35358
+      }
+    }
+  ],
+  "scope": {
+    "code": "Seven-qubit Steane CSS code",
+    "checker": "qecgraph.validators.qec.check_css",
+    "quantity": "Exact code distance in both CSS Pauli sectors",
+    "expected": {
+      "n": 7,
+      "k": 1,
+      "dX": 3,
+      "dZ": 3,
+      "d": 3
+    }
+  },
+  "limitations": [
+    "The complete binary enumeration is bounded to the fixed seven-qubit code.",
+    "The calculation concerns perfect stabilizer checks and code distance."
+  ],
+  "source_map": {
+    "asset_path": "_qecgraph_prepared/source-map.json",
+    "sha256": "bc18792f1099f852e4ec8fc7cf62d554995de29ef34986ef063835513db6167b"
+  }
+}

@@ -14,7 +14,7 @@ import tempfile
 import time
 from collections import Counter
 from contextlib import contextmanager
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from itertools import groupby
 from pathlib import Path
 from dataclasses import dataclass
@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from . import PARSER_VERSION, __version__
 from .source.extraction import RULE_VERSION
 from .core.graph import build_graph, canonical, hash_text, node_filename, read_json, strict_json_loads, views
+from .core.lemma import RULE_VERSION as LEMMA_VIEW_VERSION
 from .core.coordinates import SourceLines
 from .core.fs import SHA256_HEX, managed_path
 from .core.transactions import ManagedDataError, atomic_json, publish_pointer, read_pointer, writer_lock
@@ -49,17 +50,28 @@ def _project_source_hash(entry, sources, resources, config):
                                 "parser_config": config}))
 
 
-def extraction_tool_identity():
-    """Capture the exact extraction implementation and dependency versions."""
-    parser_version = version("pylatexenc")
+def extraction_dependencies():
+    """Check the running environment before downloading or archiving a batch."""
+    try:
+        parser_version = version("pylatexenc")
+        validator_version = version("jsonschema")
+    except PackageNotFoundError as exc:
+        raise ValueError(f"Missing extraction dependency {exc.name}. Restore the project "
+                         "environment, restart the console and resume this job.") from exc
     if parser_version != "2.10":
         raise ValueError(f"This release requires pylatexenc==2.10; found {parser_version}")
+    return {"pylatexenc": parser_version, "jsonschema": validator_version}
+
+
+def extraction_tool_identity():
+    """Capture the exact extraction implementation and dependency versions."""
+    dependencies = extraction_dependencies()
     package_root = Path(__file__).parent
     tool_sources = {str(path.relative_to(package_root)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in sorted(package_root.rglob('*')) if path.suffix in {'.py', '.json'}}
     return {"tool_version": __version__, "tool_sources": tool_sources,
             "parser_version": PARSER_VERSION, "rule_version": RULE_VERSION,
-            "pylatexenc": parser_version, "jsonschema": version("jsonschema")}
+            **dependencies}
 
 
 def extraction_semantics(tool_identity):
@@ -201,7 +213,8 @@ def check_output_directory(out, *, allow_lock=False):
 
 
 def ingest(entry, project_id, out, project_root=None, config_path=None, annotations_path=None, catalog_dir=None,
-           *, strict=False, incremental=False, _tool_identity=None, _split_policy=None, _recover_source=None):
+           *, strict=False, incremental=False, _tool_identity=None, _split_policy=None, _recover_source=None,
+           _prepared=None, _allow_non_tex_entry=False):
     out = check_output_directory(out, allow_lock=True)
     with writer_lock(out):
         check_output_directory(out, allow_lock=True)
@@ -221,7 +234,9 @@ def ingest(entry, project_id, out, project_root=None, config_path=None, annotati
         if not (out / '.qecgraph-store.json').exists():
             atomic_json(out / '.qecgraph-store.json', {'format': 'qecgraph.store'})
         result = _ingest_locked(entry, project_id, out, project_root, config_path, annotations_path, catalog_dir,
-                                strict=strict, incremental=incremental, tool_identity=_tool_identity, recover_source=_recover_source)
+                                strict=strict, incremental=incremental, tool_identity=_tool_identity,
+                                recover_source=_recover_source, prepared=_prepared,
+                                allow_non_tex_entry=_allow_non_tex_entry)
         if previous_enriched is not None:
             result["previous_snapshot_id"] = previous_enriched
         return result
@@ -249,9 +264,8 @@ def _capture_resources(parsed, root, source_bytes):
 
 
 def _ingest_locked(entry, project_id, out, project_root=None, config_path=None, annotations_path=None, catalog_dir=None,
-                   *, strict=False, incremental=False, tool_identity=None, recover_source=None):
-    from .source.parser import parse_project
-
+                   *, strict=False, incremental=False, tool_identity=None, recover_source=None, prepared=None,
+                   allow_non_tex_entry=False):
     started = time.perf_counter()
     if tool_identity is None:
         tool_identity = extraction_tool_identity()
@@ -273,8 +287,7 @@ def _ingest_locked(entry, project_id, out, project_root=None, config_path=None, 
     if incremental:
         from .source.incremental import ParseCache
         node_cache = ParseCache(out, root, config)
-    phase('Parsing LaTeX source', detail=entry.name)
-    parsed = parse_project(entry, project_root=root, config=config, node_cache=node_cache)
+    parsed, config = _parse_or_project(entry, root, config, node_cache, prepared, allow_non_tex_entry)
     if recover_source is not None and strict and any(d['severity'] == 'error' for d in parsed['diagnostics']):
         parsed = recover_source(parsed) or parsed
     phase('Verifying source bytes and references')
@@ -290,6 +303,7 @@ def _ingest_locked(entry, project_id, out, project_root=None, config_path=None, 
     project_source_hash = _project_source_hash(parsed["entry"], source_manifest, resource_manifest, config)
     fingerprint = {"project_id": project_id, "project_source_hash": project_source_hash,
                    "annotations": annotations, "catalog_inputs": catalog_inputs,
+                   "lemma_view_version": LEMMA_VIEW_VERSION,
                    **extraction_semantics(tool_identity)}
     if 'structure_recovery' in parsed:
         fingerprint['structure_recovery_sha256'] = hash_text(canonical(parsed['structure_recovery']))
@@ -352,7 +366,7 @@ def _ingest_locked(entry, project_id, out, project_root=None, config_path=None, 
                     write_output(node["fragment_path"], node["latex"].encode("utf-8"))
                 write_output_json(node["record_path"], node)
             write_output_json("graph.json", graph)
-            for name, view in views(graph).items():
+            for name, view in views(graph, {f["path"]: f["text"] for f in parsed["files"]}).items():
                 write_output_json(name + ".json", view)
             write_output_json("inputs/annotations.json", annotations)
             write_output_json("inputs/parser_config.json", config)
@@ -424,6 +438,18 @@ def _ingest_locked(entry, project_id, out, project_root=None, config_path=None, 
         result['incremental'] = {**node_cache.stats, 'elapsed_seconds': time.perf_counter() - started,
                                  'semantic_rebuild': 'full discovery, resolution, graph, reviews and projections'}
     return result
+
+
+def _parse_or_project(entry, root, config, node_cache, prepared, allow_non_tex_entry):
+    if prepared is not None:
+        phase('Projecting prepared material', detail=entry.name)
+        parsed, binding = prepared
+        return parsed, {**config, 'prepared': binding}
+    from .source.parser import parse_project
+
+    phase('Parsing LaTeX source', detail=entry.name)
+    return parse_project(entry, project_root=root, config=config, node_cache=node_cache,
+                         allow_non_tex_entry=allow_non_tex_entry), config
 
 
 def validate_snapshot(snapshot, expected_snapshot_id=None):
@@ -583,6 +609,46 @@ def _validate_snapshot_nodes(graph, sources, required):
     return nodes
 
 
+def _validate_prepared_binding(graph, config, sources, required):
+    if graph.get('prepared') != config.get('prepared'):
+        raise ValueError('Prepared snapshot input binding mismatch')
+    if 'prepared' not in graph:
+        return
+    sha = {path: hash_text(text) for path, text in sources.items()}
+    binding = graph['prepared']
+    if binding.get('authority') == 'prepared_entry':
+        _validate_prepared_documents(graph['entry'], binding, sha, required)
+        return
+    _validate_legacy_prepared_spans(graph, sources, sha)
+    if 'assets/' + binding['extraction_path'] not in required:
+        raise ValueError('Prepared extraction evidence is missing from the snapshot')
+
+
+def _validate_prepared_documents(entry, binding, source_hashes, required):
+    if source_hashes != binding['published_sources'] or source_hashes.get(entry) != binding['entry_sha256']:
+        raise ValueError('Published source differs from the verified prepared documents')
+    artifacts = binding['audit_artifacts']
+    if binding['extraction_path'] not in artifacts or any(
+            required.get('assets/' + path) != sha for path, sha in artifacts.items()):
+        raise ValueError('Prepared audit artifacts differ from the snapshot binding')
+
+
+def _validate_legacy_prepared_spans(graph, sources, sha):
+    for node in graph['nodes']:
+        if not (spans := node['data'].get('prepared_spans')):
+            continue
+        pieces = []
+        for span in spans:
+            path = span['path']
+            start, end = span['chars']
+            if (path not in sha or span['sha256'] != sha[path]
+                    or not 0 <= start < end <= len(sources[path])):
+                raise ValueError('Prepared source span does not match its archived projection')
+            pieces.append(sources[path][start:end])
+        if ''.join(pieces) != node['latex']:
+            raise ValueError('Prepared source pieces do not match the graph fragment')
+
+
 def load_validated_snapshot(snapshot, expected_snapshot_id=None, *, manifest_hashes=None, copy_to=None):
     """Validate captured bytes, optionally writing them to a private staging directory."""
     from .validators import validate_graph_types
@@ -632,6 +698,7 @@ def load_validated_snapshot(snapshot, expected_snapshot_id=None, *, manifest_has
                 for row in manifest["resources"]}
     required["graph.sqlite"] = None
     nodes = _validate_snapshot_nodes(graph, sources, required)
+    _validate_prepared_binding(graph, config, sources, required)
     if ('structure_recovery' in graph or 'structure_recovery_sha256' in fingerprint
             or graph['extraction_status'] == 'recovered_proposed'):
         _validate_recovered_structure(graph, fingerprint, sources, manifest['resources'])

@@ -9,7 +9,7 @@ from unittest.mock import patch
 from qecgraph.llm.client import LLMClient
 from qecgraph.llm.prepared import run_semantics, verify_semantics
 from qecgraph.llm.providers.base import Completion
-from qecgraph.preparation.artifacts import digest, json_bytes
+from qecgraph.preparation.artifacts import json_bytes
 from qecgraph.preparation.execution import Build
 from qecgraph.preparation.pipeline import prepare_material
 from qecgraph.prepared_extraction import PreparedSource, extract_source
@@ -78,25 +78,26 @@ class PreparedExtractionTests(unittest.TestCase):
             units["code_parameters_mention"]["data"]["status"], "candidate"
         )
         self.assertEqual(units["code_parameters_mention"]["data"]["values"], [7, 1, 3])
-        self.assertEqual(units["statement"]["source_spans"][0]["path"], "body.tex")
+        self.assertEqual(units["statement"]["source_spans"][0]["path"], "entry.tex")
         for row in extracted["units"]:
             start, end = row["entry_range"]
             self.assertEqual(row["latex"], source.text[start:end])
-            self.assertEqual(row["source_spans"], source.spans(start, end))
+            self.assertEqual(row["source_spans"], [source.span(start, end)])
 
-    def test_entry_ranges_resolve_multiple_original_files(self):
+    def test_cross_file_text_extracts_on_the_prepared_entry(self):
         source = PreparedSource(self.material)
         start = source.text.index("Before input")
         end = source.text.index("inside input") + len("inside input")
-        spans = source.spans(start, end)
-        self.assertEqual([span["path"] for span in spans], ["main.tex", "body.tex"])
-        parts = []
-        for span in spans:
-            file = (self.material / "sources" / span["path"]).read_bytes()
-            self.assertEqual(span["sha256"], digest(file))
-            first, last = span["bytes"]
-            parts.append(file[first:last].decode())
-        self.assertEqual("".join(parts), source.text[start:end])
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("Extraction reopened a file")):
+            extraction = extract_source(source)
+        unit = next(row for row in extraction["source"]["units"] if row["kind"] == "paragraph"
+                    and row["entry_range"][0] <= start and end <= row["entry_range"][1])
+        self.assertEqual(unit["source_spans"], [source.span(*unit["entry_range"])])
+        self.assertEqual([row["path"] for row in extraction["source"]["files"]], ["entry.tex"])
+        segments = source.material["source_map"]["segments"]
+        self.assertEqual([row["path"] for row in segments
+                          if row["out_char_start"] < end and start < row["out_char_end"]],
+                         ["main.tex", "body.tex"])
 
     def test_cli_verifies_saved_output_and_rejects_writes_into_material(self):
         out = self.root / "extraction.json"
@@ -113,7 +114,7 @@ class PreparedExtractionTests(unittest.TestCase):
         self.assertEqual((self.material / "manifest.json").read_bytes(), original)
         self.assertFalse((self.material / "extra").exists())
 
-    def test_semantic_cli_uses_exact_original_evidence_and_checks_offline(self):
+    def test_semantic_cli_uses_exact_prepared_evidence_and_checks_offline(self):
         source = PreparedSource(self.material)
         quote = "Authored caption."
         citation = self.citation(source, quote)
@@ -166,7 +167,8 @@ class PreparedExtractionTests(unittest.TestCase):
         task = result["semantic"]["extract_thoughts"]
         self.assertEqual(task["proposal"]["review_status"], "proposed")
         locators = task["references"][citation]
-        self.assertEqual({span["path"] for span in locators}, {"body.tex"})
+        self.assertEqual({span["path"] for span in locators}, {"entry.tex"})
+        self.assertEqual({span["layer"] for span in locators}, {"prepared"})
         locators[0]["bytes"][0] += 1
         with self.assertRaisesRegex(ValueError, "citations differ"):
             verify_semantics(source, result)

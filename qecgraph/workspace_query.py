@@ -71,6 +71,7 @@ class WorkspaceSession:
             for material in self.state.get('materials', {}).values()
             if material.get('encoding_mappings') and material.get('processing_completed')
         }
+        self._prepared_ranges = {}
 
     def original_encoding_range(self, span):
         from .source.encoding import original_range
@@ -184,9 +185,28 @@ class WorkspaceSession:
     @cached_property
     def _workspace_tool_descriptors(self):
         from .knowledge_context import PURPOSES
+        from .domain.data_query import ALGEBRA_KINDS, DATA_KINDS, IMPLEMENTATIONS, VIEWS
 
         descriptors = self.graph.tools()
+        graph_properties = {
+            'view': {'enum': list(VIEWS)},
+            'query': _string(), 'code': _string(), 'identifier': _string(4096),
+            'source_version_id': _string(4096), 'implementation': {'enum': list(IMPLEMENTATIONS)},
+            'relation': {'enum': ['applies_to', 'used_with']},
+            'names': {'type': 'array', 'minItems': 1, 'maxItems': 50, 'uniqueItems': True, 'items': _string()},
+            'n': _integer(1), 'k': _integer(), 'd': _integer(1),
+        }
         extras = {
+            'qec_query_datagraph': ({
+                **graph_properties, 'kind': {'enum': [*DATA_KINDS, *ALGEBRA_KINDS, 'performance']},
+                'graph': {'enum': ['data', 'legacy'],
+                          'description': 'Select the DataGraph or legacy performance observations explicitly.'},
+                'mention_limit': {**_integer(1, 100),
+                                  'description': 'Maximum mentions per DataGraph evidence row (default: 5).'},
+                'mention_offset': {**_integer(0),
+                                   'description': 'Offset into DataGraph evidence mentions (default: 0).'},
+            }, []),
+            'qec_query_algebragraph': ({**graph_properties, 'kind': {'enum': list(ALGEBRA_KINDS)}}, []),
             'qec_status': ({}, []),
             'qec_get_entity': ({'identifier': _string(4096), 'revision': _string()}, ['identifier']),
             'qec_get_context': ({'identifier': _string(4096), 'revision': _string(),
@@ -229,7 +249,8 @@ class WorkspaceSession:
                          max_chars=_integer(256, self.graph.max_chars))
             if descriptor['name'] == 'qecgraph_search':
                 props['view'] = {'enum': ['raw', 'reading']}
-            if descriptor['name'] in ('qecgraph_search', 'qec_query_codes', 'qec_query_performance', 'qec_find_software'):
+            if descriptor['name'] in ('qecgraph_search', 'qec_query_codes', 'qec_query_performance',
+                                       'qec_query_datagraph', 'qec_query_algebragraph', 'qec_find_software'):
                 props.update(limit=_integer(1, self.graph.max_results), offset=_integer(0))
         return descriptors
 
@@ -336,9 +357,26 @@ class WorkspaceSession:
         return result
 
     def _annotate_encoding_range(self, span, result):
+        version_id = span['source_version_id']
+        version = self.state['versions'][version_id]
+        if version.get('prepared_material_sha256'):
+            self._annotate_prepared_range(span, result, version)
+            return
         if origin := self.original_encoding_range(span):
             span['source_kind'] = 'transcoded_utf8'
             result['original_ranges'] = [{'source': origin}]
+
+    def _annotate_prepared_range(self, span, result, version):
+        document = self.knowledge.documents[version['id']]['data']
+        if document['prepared'].get('authority') == 'prepared_entry':
+            span['source_kind'] = ('prepared_entry' if span['path'] == document['entry']
+                                   else 'prepared_bibliography')
+            return
+        if version['id'] not in self._prepared_ranges:
+            from .prepared_read import PreparedRanges
+
+            self._prepared_ranges[version['id']] = PreparedRanges(_managed(self.machine, version['snapshot_path']), document)
+        self._prepared_ranges[version['id']].annotate(span, result)
 
     @staticmethod
     def _paginate(rows, args, default_limit):
@@ -349,7 +387,7 @@ class WorkspaceSession:
                 'continuation': end if truncated else None, 'total_matches': len(rows)}
 
     @staticmethod
-    def _fit_page(data, offset, maximum):
+    def _fit_page(data, offset, maximum, *, suggestions):
         rows = data['results']
         low, high = 0, len(rows) - 1
         page = {**data, 'truncated': True}
@@ -362,8 +400,8 @@ class WorkspaceSession:
                 high = count - 1
         if not low:
             raise ToolError('BUDGET_TOO_SMALL', 'Increase max_chars to fit a complete result row',
-                            {'required_chars': len(canonical({**page, 'results': rows[:1]})),
-                             'suggestions': [{'detail': 'concise', 'limit': 1}]})
+                            {'required_chars': len(canonical({**page, 'results': rows[:1], 'continuation': offset + 1})),
+                             'suggestions': suggestions})
         return {**page, 'results': rows[:low], 'continuation': offset + low}
 
     def _research(self, identifier, revision):
@@ -590,6 +628,48 @@ class WorkspaceSession:
         result['catalogue_scope'] = 'Non-exhaustive; catalogue entries do not establish use or a release version'
         return result
 
+    @staticmethod
+    def _validate_code_filter(args, policy):
+        if args.get('n_min', 0) > args.get('n_max', 1000000000):
+            raise ToolError('INVALID_ARGUMENT', 'n_min exceeds n_max')
+        if 'distance_at_least' in args and 'metric_id' not in args:
+            raise ToolError('INVALID_ARGUMENT', 'A distance hard condition needs an exact metric_id')
+        if 'metric_revision' in args and 'distance_at_least' not in args:
+            raise ToolError('INVALID_ARGUMENT', 'metric_revision requires a distance hard condition')
+        if policy == 'source_reported' and 'distance_at_least' in args and 'metric_revision' not in args:
+            raise ToolError('INVALID_ARGUMENT', 'Source-reported hard bounds require exact metric ID and revision')
+
+    def _query_codes(self, args):
+        extended = {k: args.pop(k) for k in ('k_min', 'k_max', 'classification', 'check_weight_max',
+                                             'check_weight_sector', 'check_weight_scope') if k in args}
+        offset = args.pop('offset', 0)
+        limit = args.pop('limit', min(20, self.graph.max_results))
+        policy = args.pop('evidence_policy', 'verified')
+        self._validate_code_filter(args, policy)
+        rows = []
+        for record in self.visible.values():
+            if record['kind'] != 'quantum_code':
+                continue
+            n = record['data'].get('n')
+            if ('n_min' in args and (n is None or n < args['n_min'])) or (
+                    'n_max' in args and (n is None or n > args['n_max'])):
+                continue
+            if 'distance_at_least' in args:
+                if policy != 'source_reported':
+                    continue
+                matching = self._reported_distance(record, args)
+                if not matching:
+                    continue
+                rows.append({'record': record, 'distance_estimates': matching})
+            else:
+                rows.append(record)
+        if extended:
+            from .knowledge_context import filter_codes
+            rows = filter_codes(self, rows, extended)
+        data = self._paginate(rows, {'offset': offset, 'limit': limit}, limit)
+        data['evidence_policy'] = policy
+        return data
+
     def _present_discovery(self, data, name, detail):
         results = data['results']
         if not isinstance(results, list):
@@ -692,42 +772,13 @@ class WorkspaceSession:
                     if not response['ok']:
                         return response
                     data = response['data']
+            elif name in ('qec_query_datagraph', 'qec_query_algebragraph'):
+                from .domain.data_query import query
+                if name == 'qec_query_algebragraph':
+                    args = {**args, 'graph': 'algebra'}
+                data = query(self, args)
             elif name == 'qec_query_codes':
-                extended = {k: args.pop(k) for k in ('k_min', 'k_max', 'classification', 'check_weight_max',
-                                                     'check_weight_sector', 'check_weight_scope') if k in args}
-                offset = args.pop('offset', 0)
-                limit = args.pop('limit', min(20, self.graph.max_results))
-                policy = args.pop('evidence_policy', 'verified')
-                if args.get('n_min', 0) > args.get('n_max', 1000000000):
-                    raise ToolError('INVALID_ARGUMENT', 'n_min exceeds n_max')
-                if 'distance_at_least' in args and 'metric_id' not in args:
-                    raise ToolError('INVALID_ARGUMENT', 'A distance hard condition needs an exact metric_id')
-                if 'metric_revision' in args and 'distance_at_least' not in args:
-                    raise ToolError('INVALID_ARGUMENT', 'metric_revision requires a distance hard condition')
-                if policy == 'source_reported' and 'distance_at_least' in args and 'metric_revision' not in args:
-                    raise ToolError('INVALID_ARGUMENT', 'Source-reported hard bounds require exact metric ID and revision')
-                rows = []
-                for record in self.visible.values():
-                    if record['kind'] != 'quantum_code':
-                        continue
-                    n = record['data'].get('n')
-                    if ('n_min' in args and (n is None or n < args['n_min'])) or (
-                            'n_max' in args and (n is None or n > args['n_max'])):
-                        continue
-                    if 'distance_at_least' in args:
-                        if policy != 'source_reported':
-                            continue
-                        matching = self._reported_distance(record, args)
-                        if not matching:
-                            continue
-                        rows.append({'record': record, 'distance_estimates': matching})
-                    else:
-                        rows.append(record)
-                if extended:
-                    from .knowledge_context import filter_codes
-                    rows = filter_codes(self, rows, extended)
-                data = self._paginate(rows, {'offset': offset, 'limit': limit}, limit)
-                data['evidence_policy'] = policy
+                data = self._query_codes(args)
             elif name == 'qec_query_performance':
                 if args.get('source_version_id'):
                     self.knowledge.version(args['source_version_id'])
@@ -752,7 +803,14 @@ class WorkspaceSession:
             data.setdefault('continuation', None)
             if len(canonical(data)) > maximum:
                 if 'total_matches' in data and data.get('results'):
-                    data = self._fit_page(data, arguments.get('offset', 0), maximum)
+                    suggestions = [{'detail': 'concise', 'limit': 1}]
+                    if data.get('graph') == 'data':
+                        suggestions = [{'view': 'list', 'limit': 1}]
+                        if data.get('view') == 'evidence':
+                            suggestions.insert(0, {'view': 'evidence', 'limit': 1, 'mention_limit': 1})
+                    elif data.get('graph') in ('algebra', 'legacy'):
+                        suggestions = [{'view': 'list', 'limit': 1}]
+                    data = self._fit_page(data, arguments.get('offset', 0), maximum, suggestions=suggestions)
                 else:
                     raise ToolError('BUDGET_TOO_SMALL', 'Request a smaller source range or a navigation view',
                                     {'required_chars': len(canonical(data)), 'session_max_chars': self.graph.max_chars,

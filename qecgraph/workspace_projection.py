@@ -67,10 +67,7 @@ def project_sources(registry, state, fixed, *, verify_sources=False, verified_sp
                                   'snapshot_id': version['snapshot_id']}
             if node.get('source'):
                 node['source'].update(node['provenance'])
-                if normalization and node['source']['path'] == 'main.tex':
-                    node['source']['source_kind'] = 'normalized'
-                else:
-                    node['source']['archive_uri'] = archive_prefix + quote(node['source']['path'])
+                _describe_source(node['source'], graph, normalization, archive_prefix)
             node['labels'] = [label_prefix + label for label in node['labels']]
             if node['kind'] == 'citation_key':
                 node['data']['candidate_ids'] = [occurrence_prefix + item
@@ -91,3 +88,12 @@ def project_sources(registry, state, fixed, *, verify_sources=False, verified_sp
              'extraction_status': ('partial' if partial else
                                    'recovered_proposed' if recovered else 'complete_for_supported_syntax')}
     return GraphInput(graph)
+
+
+def _describe_source(span, graph, normalization, archive_prefix):
+    if graph.get('prepared', {}).get('authority') == 'prepared_entry':
+        span['source_kind'] = 'prepared_entry' if span['path'] == graph['entry'] else 'prepared_bibliography'
+    elif normalization and span['path'] == 'main.tex':
+        span['source_kind'] = 'normalized'
+    else:
+        span['archive_uri'] = archive_prefix + quote(span['path'])

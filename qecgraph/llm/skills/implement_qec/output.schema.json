@@ -1,0 +1,17 @@
+{
+  "type": "object", "additionalProperties": false, "required": ["items", "unresolved"],
+  "properties": {
+    "items": {"type": "array", "maxItems": 1, "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["evidence_index", "quote", "code", "tests", "limitations"],
+      "properties": {
+        "evidence_index": {"type": "integer", "minimum": 0},
+        "quote": {"type": "string", "minLength": 8, "maxLength": 4096},
+        "code": {"type": "string", "minLength": 16, "maxLength": 32000},
+        "tests": {"type": "string", "minLength": 12, "maxLength": 16000},
+        "limitations": {"type": "string", "minLength": 1, "maxLength": 2048}
+      }
+    }},
+    "unresolved": {"type": "array", "maxItems": 20, "items": {"type": "string", "minLength": 1, "maxLength": 1024}}
+  }
+}

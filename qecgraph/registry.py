@@ -35,10 +35,20 @@ def _check_source_binding(graph, version):
         raise ValueError('Registered snapshot identity mismatch')
     if any(graph[field] != version[field] for field in ('project_id', 'project_source_hash')):
         raise ValueError('Registered snapshot project fingerprint mismatch')
-    recovery = graph.get('structure_recovery')
-    binding = {'status': 'proposed', 'plan_sha256': hash_text(canonical(recovery))} if recovery else None
-    if binding != version.get('structure_recovery'):
-        raise ValueError('Registered source structure binding mismatch')
+    bindings = _projection_bindings(graph)
+    for field in ('structure_recovery', 'prepared_material_sha256'):
+        if bindings.get(field) != version.get(field):
+            raise ValueError(f'Registered source projection binding mismatch: {field}')
+
+
+def _projection_bindings(graph):
+    bindings = {}
+    if 'structure_recovery' in graph:
+        bindings['structure_recovery'] = {'status': 'proposed',
+            'plan_sha256': hash_text(canonical(graph['structure_recovery']))}
+    if 'prepared' in graph:
+        bindings['prepared_material_sha256'] = graph['prepared']['material_sha256']
+    return bindings
 
 
 def _verify_state_binding(state, revision, path):
@@ -106,7 +116,9 @@ class Registry:
         return state, fixed
 
     def prepare_publication(self, state):
+        from .domain.datagraph import verify_graphs
         validate_state_format(state, 'registry')
+        verify_graphs(self.root, state)
         revision = hash_text(canonical(state))
         immutable_json(self.root / 'states' / (revision + '.json'), state, compact=True)
         return revision
@@ -141,9 +153,7 @@ class Registry:
                 if url.scheme not in {'http', 'https'} or not url.hostname or url.username or any(c.isspace() for c in canonical_url):
                     raise ValueError('canonical_url must be a public HTTP(S) citation URL')
                 version['canonical_url'] = canonical_url
-            if 'structure_recovery' in graph:
-                version['structure_recovery'] = {'status': 'proposed',
-                                                 'plan_sha256': hash_text(canonical(graph['structure_recovery']))}
+            version.update(_projection_bindings(graph))
             existing = state['versions'].get(source_version_id)
             if existing and existing != version:
                 if not replace_projection or any(existing[field] != version[field]
@@ -230,6 +240,11 @@ class Registry:
                 validate_sources(self, state, research, verified_spans=verified_spans)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 issues.append({'code': 'research_invalid', 'severity': 'error', 'message': str(exc)})
+        try:
+            from .domain.datagraph import verify_graphs
+            verify_graphs(self.root, state)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            issues.append({'code': 'datagraph_invalid', 'severity': 'error', 'message': str(exc)})
         phase('Verifying retrieval index integrity')
         if state.get('retrieval_index', {}).get('sha256'):
             try:

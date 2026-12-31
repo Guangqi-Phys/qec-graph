@@ -67,6 +67,21 @@ class MCPTests(unittest.TestCase):
         self.assertFalse(result['isError'])
         self.assertEqual(server.handle(request(5, 'ping'))['result'], {})
 
+    def test_domain_graph_queries_route_in_the_pinned_release(self):
+        server = self.ready()
+        for index, (name, arguments, graph) in enumerate((
+            ('qec_query_datagraph', {}, 'data'),
+            ('qec_query_datagraph', {'kind': 'distance'}, 'algebra'),
+            ('qec_query_datagraph', {'graph': 'legacy'}, 'legacy'),
+            ('qec_query_algebragraph', {}, 'algebra'),
+        ), start=2):
+            with self.subTest(name=name, arguments=arguments):
+                result = server.handle(request(index, 'tools/call', {'name': name, 'arguments': arguments}))['result']
+                self.assertFalse(result['isError'], result)
+                data = result['structuredContent']['data']
+                self.assertEqual(data['graph'], graph)
+                self.assertEqual(data['knowledge_snapshot'], self.session.release)
+
     def test_protocol_errors_execution_errors_and_rate_limit_are_distinct(self):
         server = self.ready()
         self.assertEqual(server.handle(request(2, 'tools/call', {'name': 'write_file'}))['error']['code'], -32602)

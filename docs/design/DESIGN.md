@@ -301,6 +301,8 @@ Paths below are relative to `machine/`. The linked packaged schemas are authorit
 | `states/<release>.json` | `schema`, `format_version=2`, `workspace_id`, `works`, `versions` | [Registry schema](../../qecgraph/validators/schemas/registry.schema.json); accepts the current workspace format |
 | `materials[archive_sha256]` | `archive_sha256`, `status`, `processing_completed`; completed entries additionally bind source version, snapshot, tree, entrypoint and work; `original_names`, config fingerprint and diagnostics retain provenance | Registry schema plus workspace validation; nested AI/diagnostic envelopes still use their own validators |
 | `research/` | `id`, `revision`, `kind`, `data`, evidence; state holds registered revision hashes | [Research schema](../../qecgraph/validators/schemas/research.schema.json) |
+| `datagraph/` | A per-version projection of source mentions, code links, observations and implementation sources | The registry pins the processor, source snapshot and content hash |
+| `implementations/` | Proposed Python, tests and limitations or an abstention | Method, model, skill, quotation and snapshot bindings, with execution status recorded separately |
 | `ai/proposals/` | Skill and version, source snapshot, output and request provenance | Skill schema and quotation validation |
 | `retrieval/` | JSON binds chunk models and ranges to content-addressed float32 files | BM25 searches source independently. An unavailable optional index is marked `stale` |
 | `source_snapshots/` | Store manifest, original source bytes, graph and derived views | [Graph schema](../../qecgraph/validators/schemas/graph.schema.json) plus store integrity checks; full stores and monolithic JSON remain a scale limitation |
@@ -338,7 +340,7 @@ The workspace AI pipeline (§15) can call a configured provider during sync when
 
 ### 5.4 Offline source preparation
 
-**Status: Compile-first material preparation is implemented as an offline tool; it is not connected to workspace publication or scientific extraction.**
+**Status: Compile-first preparation runs offline. Workspace sync can consume its verified material bundles.**
 
 The material contract follows [Human.md](Human.md): retain the full paper, mathematics,
 author structure, tables/figures and their conditions, references, assets and exact
@@ -654,32 +656,86 @@ python tools/extract_prepared.py build/prepared/paper --out build/extracted/pape
 | --- | --- |
 | `input` | Material manifest SHA-256, rule version, source tree, entry and mapping hashes, original preparation status and capabilities. Package hash is null when the preparation input was a directory. |
 | `source` | Literal metadata candidates, outline, ordered source units, file and asset inventory, references, coverage and diagnostics. The program copies usable evidence from partial materials and preserves that status. |
-| `source.units` | Entry ranges, prepared node IDs or derived range IDs, exact TeX and ordered source spans. Formulas, environments, captions and literal table cells preserve author structure. Parameter tuples carry typed literal values and candidate status. |
-| `semantic` | Explicitly requested skill results. An absent key means the skill was unrequested. A completed skill contains a proposed artifact and verified original-source locations. Missing evidence, budget limits and provider or validation failures have explicit task statuses. |
+| `source.units` | Prepared entry ranges, stable node or range IDs and exact `entry.tex` slices. Formulas, environments, captions and literal table cells preserve author structure. Parameter tuples carry typed literal values and candidate status. |
+| `semantic` | Explicitly requested skill results. An absent key means the skill was unrequested. A completed skill contains a proposed artifact and verified prepared-text locations. Missing evidence, budget limits and provider or validation failures have explicit task statuses. |
 
-The program reads syntax from the prepared document and addresses `entry.tex`
-in Unicode codepoints. Its source spans address the authoritative original or the
-verified byte projection. Projected coordinates retain enclosing original byte
-locators. Table cell ranges and literal reference targets keep their prepared
-meaning. Reopening the extraction checks its input binding and recalculates the
-source data and saved proposal citations.
+The verified `entry.tex` and `content.json` are the downstream source of truth.
+Source spans address `entry.tex` in Unicode codepoints. Preparation keeps
+original-file mappings and reversible byte projections as audit evidence. Table
+cell ranges and literal reference targets retain their prepared meaning.
+Reopening the extraction checks its input binding and recalculates the source
+data and saved proposal citations. The current extraction rule is
+`prepared-extract-v2`. Recreate older extraction JSON from the verified bundle.
 
 The default path uses local deterministic extraction. An explicit `--skill`
 uses the existing `extract_theorems`, `extract_assumptions`, `extract_data` or
 `extract_thoughts` contract with `--workspace` supplying enabled proposal and source
 upload settings. `--section` accepts an outline node ID to bound the request to a
-particular section. The adapter builds numbered evidence from active original
-text and maps citations back to the original files. The skill schemas, budgets,
+particular section. The adapter builds numbered evidence from active prepared
+text and binds citations to the prepared entry. The skill schemas, budgets,
 source checks and correction behavior from §15 apply. Each accepted result is
 proposed and available for subsequent evidence review.
 
-Workspace publication from the new handoff is a separate integration stage.
-First bind the verified extraction to a registered source version and expose all
-source spans in reading and search handles. Then stage typed records or proposals
-with the proper evidence and review status. Publish via §7 and verify MCP and
-nine-question rendering against the same fixed release. The current offline tool
-publishes the extraction file. Machine release validation and scientific acceptance
-follow §16.8. [Handoff review](../reviews/review-2026-11-18-prepared-extraction/01-contract-gap-and-rollout.zh-CN.md)
+Workspace publication consumes the same verified bundle through `sync --prepared DIRECTORY`
+or through a preparation directory in `inputs/`. The bundle is captured in
+`archive/prepared/<manifest-sha256>/`. Sync uses the deterministic extraction to
+build the source snapshot with `entry.tex` and its prepared bibliography. It
+stores extraction and source maps as audit artifacts. It retains original
+package bytes as archive evidence. Every published
+prepared source binds its exact material manifest. Raw import is available in a
+raw-only inbox. Rebuild keeps using preparation for a registered prepared input.
+Ready material publishes a complete source. Partial material retains its status
+and can publish available evidence. A failed replacement retains previous source
+bindings. CLI, MCP and rendering read the fixed machine release. Scientific
+acceptance follows §16.8.
+
+### 5.6 Automatic DataGraph and AlgebraGraph construction
+
+During publication, both raw and prepared imports create the same additional
+projection. The writer reads registered source files, checks their UTF-8 hashes
+and retains exact codepoint and line ranges. Prepared sources use `entry.tex`.
+Supported English prose and literal notation yield code families, parameter
+mentions, threshold and logical error observations, distance methods,
+decoders and circuit optimization methods. Each occurrence has its own ID.
+Distinct occurrences can share an English label. A parameter tuple alone cannot identify a code across papers.
+
+The writer links explicit experiment qualifiers and code spans. It distinguishes
+reported use (`used_with`) from stated applicability (`applies_to`). A method
+with insufficient context has unknown applicability. A listed method can be
+heuristic. Its presence confers no guarantee on a distance estimate. Tables,
+implicit relationships, unsupported macros and uncommon names can be missed.
+The projection is proposed. Exact code and performance queries still require
+explicit record revisions and their evidence. DataGraph's workspace entity view
+covers only code instances, error models and hardware.
+Explicit identities and conservatively normalized names can group source
+mentions across papers; parameter-only codes and general code families are
+omitted from that view. AlgebraGraph exposes distance, decoder and circuit
+optimization methods. The underlying `datagraph` artifacts retain evidence
+and keep AI extractions, explicit records and independent reproductions distinct.
+
+On an existing format-2 workspace, `sync` backfills the `datagraph-v5`
+projection and preserves archived sources, previous releases and review
+evidence. Readers check the published binding and never extract or call a model.
+DataGraph routes old method and implementation queries to AlgebraGraph.
+Queries for performance and requests for the legacy view expose historical evidence.
+An invalid projection prevents publication. The release stays pinned until the
+reader reconnects.
+
+An implementation belongs to a name, method kind and source snapshot. An
+attributed literal listing takes precedence over an external reference. A
+reference records a URL or a unique bibliography target and does not establish
+the availability or validity of the code. Ambiguous sources require attribution.
+The two independent examples are explicitly scoped to the cited source versions
+and inputs in [their manifests](../../qecgraph/reproductions/README.md).
+
+The explicit writer command `ai implement` uses the versioned `implement_qec`
+skill only for missing implementations. It requires enabled AI and explicit
+source upload. Its bounded input consists of untrusted source windows from the
+registered snapshot. The client checks JSON, exact quotations and Python syntax,
+and requires a callable definition and a test assertion. Insufficient detail
+produces a reasoned abstention. Code and tests remain untrusted text with
+`execution=not_run`. The writer rechecks configuration and release under lock
+before publication. Neither reading nor importing a paper executes its code.
 
 ## 6. Review, evidence, and query eligibility
 
@@ -779,6 +835,35 @@ Progress events are independent of stdout data and exit status. The CLI renders 
 - Strict deployment mounts only the machine directory. `human/`, `inputs/`, and personal notes must not be readable. MCP roots are not an access-control mechanism.
 
 The typed JSON envelope (`ok/data` or `error/code/message/details/scope`) is shared by Python, CLI, and MCP where applicable. MCP protocol errors and business-query errors remain distinguishable.
+
+### 8.4 Local browser console
+
+`python -m qecgraph.console` starts a loopback HTTP server. Its pages check
+the local host and request origin, and API calls require a per-process
+session token. Mutation requests accept bounded JSON and enter a single
+import worker. The console's browser API accepts registered IDs and named
+datasets for queries, and explicit import plans for collection.
+
+The writable main workspace uses the standard writer lock, raw archive
+and publish transaction. A separately configured comparison machine is
+read-only. The test manifest is a catalog of source packages with byte
+counts and SHA-256 hashes. Importing a selected test package verifies
+those bytes and archives a copy in the main workspace. Both libraries use
+the same release-pinned `WorkspaceSession` read path. The console caches a
+session per dataset and replaces it when the selected release changes.
+Search and detail views retain source provenance and review states.
+
+The SQLite task ledger under `.qecgraph/console/` records UTC submission
+windows, page positions, per-package outcomes and version IDs. The arXiv
+client checks page order and completeness. The worker splits large date
+windows and fails explicitly if a single minute exceeds the API's result
+limit. Each confirmed run has a 1–100-paper processing cap. A paused task
+resumes from its recorded progress, including after a restart. The
+incremental checkpoint advances only after its scope completes without
+failed or partial packages. A package can be archived with an unresolved
+parse outcome. The ledger distinguishes that state from readable published
+source. Collection and import make no model calls.
+[Console workflow](../user/advanced-usage.md#use-the-local-browser-console)
 
 ---
 
@@ -1035,7 +1120,7 @@ This section integrates the 2026-11-11 `QEC_KNOWLEDGE_MCP_SUMMARY.md` and
 in Git history. It is engineering input, not evidence that a feature exists.
 The existing workspace, IDs, schemas, review flow and CLI remain the foundation.
 
-### 16.1 Research questions and four graph views
+### 16.1 Research questions and five graph views
 
 The service must preserve all registered source content while organizing QEC
 assumptions, definitions, theorems, constructions, matrices, distance claims,
@@ -1045,16 +1130,33 @@ missing values and unextracted fields remain explicit.
 
 | View | Contents | Boundary |
 |---|---|---|
-| SourceGraph | Documents, sections, order, source spans, citations, versions | A citation is not proof or support for a specific claim |
-| LemmaGraph | Definitions, assumptions, statements, proofs and typed dependencies | Declared, candidate, reviewed and formal dependencies remain distinct |
-| DataGraph | Codes, presentations, distance, circuits, noise, decoders, experiments and software | Co-occurrence does not establish a shared experiment |
+| SourceGraph | Original text including definitions, equations and proofs, with document structure, spans, citations and versions | A citation is not proof or support for a specific claim |
+| LemmaGraph | Explicit Theorem, Lemma, Corollary and Conjecture declarations, with source text and line numbers | Source extraction and mathematical verification have separate evidence |
+| DataGraph | Code instances, error models and hardware, with source mentions grouped across papers by identity | A parameter tuple is insufficient to establish code identity |
+| AlgebraGraph | Distance, decoding and circuit optimization methods, applicability and implementation evidence | Reported methods and implementations retain their evidence status |
 | ThoughtsGraph | Problem, motivation, approach/outcome, intuition, assumptions, conclusion, open questions, surprises, side results | Author statements and interpretations remain distinct, with exact source evidence |
 
-These are four views of shared identities, not four independent databases.
+The five views share source versions and object identities.
 The extraction snapshot retains its three named source/lemma/data projections.
+
 ThoughtsGraph is implemented through revisioned `research_thought` records,
 typed queries and generated pages; no separate `thoughtsgraph.json` snapshot
 is currently emitted. Source spans connect these records to the original paper.
+
+#### LemmaGraph contract
+
+The console and new `lemmagraph.json` exports use the same declaration
+projection. Each entry requires an explicit Theorem, Lemma, Corollary or
+Conjecture declaration in a supported TeX environment or hand-set form. The
+entry links to its original statement and source line numbers. Numbered
+search matches explicit headings. Coverage depends on the source syntax.
+
+Declarations qualify without a proof or verification. Ordinary mentions and
+AI-only proposals do not qualify. Definitions, assumptions, proof text and
+equations remain in SourceGraph for context. The full extraction graph and
+research records can still describe proof relationships and dependencies, with
+their declared, candidate, reviewed and formal statuses. Historical snapshots
+remain immutable.
 
 #### ThoughtsGraph contract
 
@@ -1166,7 +1268,7 @@ claim follows merely from computing vectors.
 
 ### 16.4 Small stable interfaces and task context
 
-The MCP server and `query-tool` default to eight research tools. The local CLI
+The MCP server and `query-tool` default to the research tool profile. The local CLI
 also provides graph navigation and software queries against the same fixed release.
 The generic MCP profile shares the read core.
 
@@ -1178,6 +1280,8 @@ The generic MCP profile shares the read core.
 | `qec_get_context` | Assemble bounded context for theorem, performance, construction, or thought |
 | `qec_query_codes` | Enumerate exact code/parameter/distance conditions |
 | `qec_query_performance` | Enumerate experiment-bound reported points |
+| `qec_query_datagraph` | Query code, noise model and hardware entities and their source mentions |
+| `qec_query_algebragraph` | Query distance, decoding and circuit optimization methods and their source or implementation evidence |
 | `qec_trace` | Bounded typed relationships with evidence/state filters |
 | `qec_status` | Registered sources, processing states, record/field/search coverage |
 

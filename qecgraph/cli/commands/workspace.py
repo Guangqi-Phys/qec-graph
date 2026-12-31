@@ -77,7 +77,7 @@ def _render_release(workspace, release):
 
 def workspace_action(args, progress):
     from ...workspace import CONFIG, Workspace, locate
-    options = {key: getattr(args, key) for key in ('no_ingest', 'dry_run', 'include_inputs', 'keep_inputs')
+    options = {key: getattr(args, key) for key in ('no_ingest', 'dry_run', 'include_inputs', 'keep_inputs', 'prepared')
                if hasattr(args, key)}
     if args.command == 'init':
         # init never discovers a parent workspace: an omitted path is the cwd.

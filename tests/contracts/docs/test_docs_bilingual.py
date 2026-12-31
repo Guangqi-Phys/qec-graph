@@ -3,6 +3,7 @@ import unicodedata
 import unittest
 from urllib.parse import unquote, urlsplit
 
+from qecgraph.core.lemma import DECLARATION_KINDS
 from tests.contracts.docs import local_link_targets
 from tests.support import ROOT
 
@@ -77,6 +78,19 @@ def code_blocks(text):
 
 
 class BilingualDocumentationTests(unittest.TestCase):
+    def test_lemma_graph_documentation_matches_supported_declarations(self):
+        for stem in ('README', 'docs/design/DESIGN', 'docs/user/data-and-search', 'docs/user/splitter'):
+            for suffix in ('.md', '.zh-CN.md'):
+                with self.subTest(document=stem + suffix):
+                    text = (ROOT / (stem + suffix)).read_text(encoding='utf-8')
+                    # Check the view description itself, not a list of parser capabilities.
+                    descriptions = [part.replace('LemmaGraph', '') for part in text.split('\n\n')
+                                    if 'LemmaGraph' in part]
+                    names = ([kind.title() for kind in DECLARATION_KINDS] if suffix == '.md'
+                             else ['定理', '引理', '推论', '猜想'])
+                    self.assertTrue(any(all(word in part for word in names) for part in descriptions),
+                                    f'Missing LemmaGraph declaration list: {names}')
+
     def test_public_docs_are_paired_and_review_records_use_chinese(self):
         paired_paths = {path for pair in PAIRS for path in pair}
         for path in (ROOT / 'docs').rglob('*.md'):

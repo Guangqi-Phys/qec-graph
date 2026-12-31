@@ -11,9 +11,11 @@ served the query, so you can trace a result back to the same data later.
 ## On this page
 
 - [What the workspace stores](#what-the-workspace-stores)
-- [How the four graphs work together](#how-the-four-graphs-work-together)
+- [How the five graphs work together](#how-the-five-graphs-work-together)
 - [Research record types](#research-record-types)
 - [Search by keyword, source, or structured fields](#search-by-keyword-source-or-structured-fields)
+- [Explore DataGraph](#explore-datagraph)
+- [Explore AlgebraGraph](#explore-algebragraph)
 - [AI proposals](#ai-proposals)
 - [Read and reproduce a query result](#read-and-reproduce-a-query-result)
 
@@ -41,26 +43,46 @@ Mathematical checks and semantic review carry separate evidence. Lean is
 deferred in 0.6.x; any experimental Lean fixture is not a verification claim.
 [Graph semantics and data contracts](../design/DESIGN.md#4-data-contracts)
 
-## How the four graphs work together
+## How the five graphs work together
 
-SourceGraph provides document structure and exact source locations. LemmaGraph
-organizes definitions, assumptions, statements and proof/dependency relations.
-DataGraph connects QEC objects to their representations, experimental conditions
-and reported results. ThoughtsGraph records why a problem matters, how the paper
-approaches it and what questions remain. They share source versions and object
-identities rather than maintaining four separate databases.
+SourceGraph provides document structure, original text and exact source locations,
+including definitions, assumptions, proofs, equations and ordinary prose mentions.
+LemmaGraph lists only explicit Theorem, Lemma, Corollary and Conjecture
+declarations in supported TeX forms. A declaration qualifies without a proof
+or verification. Ordinary mentions and AI-only proposals do not qualify.
+LemmaGraph entries contain the declaration, with proof text available separately
+in SourceGraph.
+
+The console reads the selected release and recognizes theorem environments,
+aliases declared with `\newtheorem`, `\proclaim` blocks and some hand-set headings.
+Open the source evidence to inspect the original declaration and its line numbers.
+Hand-set declarations carry the `proposed` extraction status.
+Select Conjecture (猜想) in the type menu to bookmark the filtered console
+view at `#search/lemma/conjecture`.
+Searching for `Theorem 12` or `Conjecture 2` matches the corresponding explicit heading and preserves
+distinct occurrences. Numbers assigned only during TeX typesetting are unavailable
+for numbered searches. New `lemmagraph.json` exports use the same rules.
+Historical snapshots remain unchanged.
+
+DataGraph lists code instances, error models and hardware, with source mentions
+grouped across papers when identity can be established. AlgebraGraph indexes
+reported distance, decoding and circuit optimization methods and their
+implementation evidence.
+ThoughtsGraph records why a problem matters, how the paper approaches it and
+what questions remain. All five views share source versions and object identities.
 
 ```mermaid
 flowchart LR
-    T["ThoughtsGraph: questions and ideas"] -->|"related records"| D["DataGraph: objects and conditions"]
+    T["ThoughtsGraph: questions and ideas"] -->|"related records"| D["DataGraph: codes, noise and hardware"]
+    A["AlgebraGraph: algorithms"] -->|"source evidence"| S
     T -->|"quoted source"| S["SourceGraph: text and versions"]
     D -->|"source evidence"| S
-    L["LemmaGraph: statements and dependencies"] -->|"statement and proof spans"| S
+    L["LemmaGraph: theorems, lemmas, corollaries and conjectures"] -->|"declaration spans and context"| S
 ```
 
 For example, understanding a decoder improvement may start with its motivation
-and approach in ThoughtsGraph, continue with the experiment/noise/metric bindings
-in DataGraph, and follow mathematical claims through LemmaGraph. SourceGraph
+and approach in ThoughtsGraph, continue with the method in AlgebraGraph and the
+reported code and noise in DataGraph, and look up explicitly declared results in LemmaGraph. SourceGraph
 provides the original text throughout. The arrows show reading paths; only
 explicit, evidence-bound relationships establish a recorded dependency or link.
 
@@ -214,7 +236,7 @@ records agree.
 
 ## Search by keyword, source, or structured fields
 
-The MCP research profile and `qec-graph query-tool` expose the same read tools.
+The MCP research profile and `qec-graph query-tool` expose the same read-only tools.
 Pass JSON arguments to select a view or narrow the results.
 
 | Goal | Tools | How to start |
@@ -225,6 +247,8 @@ Pass JSON arguments to select a view or narrow the results.
 | Read context or trace graph relations | `qec_get_context`, `qec_trace` | Supply an exact ID and an optional record `revision`. Set a traversal depth or choose the relations to follow. |
 | Filter quantum codes | `qec_query_codes` | Use `n_min` or `n_max` to filter code size. For a hard distance bound, specify the metric ID and choose a sector (`joint` by default). The default `verified` policy requires current bound evidence and accepts an exact `metric_revision`. For a workspace hard filter with `source_reported`, specify `metric_revision`. The distance estimate must name a check-matrix representation linked to the code and cite a span in the current source projection. |
 | Find performance data points | `qec_query_performance` | Filter by `code_id`, `decoder_id`, `noise_model_id`, or `metric_id`. Use `complete_only: true` for points with the required context bound. Coordinate selection supports exact or nearest reported points and returns the actual reported coordinate. |
+| Explore codes, noise models and hardware | `qec_query_datagraph` | Inspect entities and page through their source mentions. |
+| Explore reported methods | `qec_query_algebragraph` | Filter by kind, name, code or source version and inspect implementation evidence. |
 | Inspect workspace status | `qec_status` | Pass `{}` to read the latest recorded operational status alongside the connection's fixed knowledge release. If the operational report is missing or malformed, `operational_status` is `null`; the fixed release and its coverage are still returned. |
 
 For example, after importing the bundled paper, search for HGP.
@@ -258,6 +282,77 @@ back empty. For distance filtering, check the metric, sector, direction of
 the bound, and evidence policy. For performance, compare the returned metric
 definition, experiment and curve revisions, noise, decoder, and unresolved
 conditions before comparing values. [Import and review records](advanced-usage.md#manage-the-obsidian-vault-and-research-records)
+
+## Explore DataGraph
+
+Use `qec-graph query datagraph` or the MCP tool `qec_query_datagraph` on a
+fixed release. The default entity view covers only code instances, error models
+and hardware, exposed as `code`, `noise_model` and `hardware`.
+Explicit code identities and conservatively normalized names can group mentions
+across papers. Parameter-only mentions such as `[[n,k,d]]` and broad code-family
+labels are omitted from the entity list. Each entity retains the original source
+spans for its matching mentions.
+
+Use `--mention-limit` (1–100, default 5) and `--mention-offset` (default 0) to
+page through an entity’s evidence. The corresponding MCP fields are
+`mention_limit` and `mention_offset`. For the next page, select the entity by
+ID and use its `mention_continuation`. The regular `limit` and `offset` page
+through results.
+
+The default view uses the published `datagraph-v5` projection. A normal
+`qec-graph sync` backfills it in a writable workspace. Reconnect to the new
+release to read the updated index. Reads use published artifacts and never
+rerun extraction. Archived sources, prior releases, AI extractions and curated
+research records remain available through their existing access paths. The
+historical evidence view is available with `query datagraph --legacy` or
+`graph: "legacy"` in MCP. Existing queries with `kind=performance` also use it.
+Verified distance bounds and experiment-bound performance records remain
+available through `qec_query_codes` and `qec_query_performance`.
+
+## Explore AlgebraGraph
+
+Use `qec-graph query algebragraph` or `qec_query_algebragraph` for reported
+`distance`, `decoder` and `circuit_optimization` methods. Search by name or
+reported abbreviation with `query`, filter by exact code label with `code`,
+and select exact labels for comparison with MCP `names` or repeated CLI
+`--name` options.
+
+| View | What it returns |
+| --- | --- |
+| `list` | Method mentions and research records with IDs. |
+| `stats` | Counts by label, origin and source version, with applicability and implementation status. |
+| `compare` | Label groups with example IDs and reported conditions. |
+| `evidence` | Source spans, quotations and research record revisions. |
+| `implementation` | Implementation evidence for each matching paper-specific method. |
+
+`applies_to` reports stated applicability. `used_with` reports a specific use.
+Missing applicability stays unknown. A circuit optimization entry requires
+evidence of an optimization method. Existing DataGraph queries for decoder
+or distance methods, or for the implementation view, continue through the
+AlgebraGraph route.
+[CLI examples and implementation workflow](advanced-usage.md#inspect-method-implementations)
+
+To export a self-contained HTML directory from the source checkout, set
+`$release_id` to the machine release to inspect.
+
+```sh
+python tools/report_datagraph.py --machine ./machine --release "$release_id" --out build/datagraph.html
+```
+
+Search by name, abbreviation in the text, code, or paper title. Select two to
+four rows and click **Compare selected**. Selections persist across filters.
+Use **View** to inspect source locations, quotations and implementation evidence.
+The directory includes source excerpts. Keep it outside machine and personal
+note directories and export again to reflect a newer release.
+
+An optional `--assessments FILE` adds proposed reproduction notes only to
+the HTML report. Use a JSON object with `format` set to
+`qecgraph.method-assessments/1`, the exact `release` ID, and an `items`
+array. Each item supplies a `method_id`, its `evidence_id`, an English `reason`,
+an `artifact` label or null, and a `status` of `reference_found`,
+`insufficient_evidence`, `needs_review`, or `independent_reproduction`.
+Only unresolved methods accept a note. The exporter checks IDs and shows the
+artifact label as text. Notes cannot replace machine evidence or authorize execution.
 
 ## AI proposals
 
@@ -344,7 +439,7 @@ also accepts `--release` to repeat a query against a particular release.
 
 ### Document reading profiles
 
-Workspace MCP defaults to the eight `research` tools. `qec_fetch` accepts an exact `identifier` and
+Workspace MCP defaults to the `research` profile. `qec_fetch` accepts an exact `identifier` and
 `view: "outline"`, `"raw"` or `"reading"`. Outlines use `limit`/`offset`;
 source ranges use original Unicode `char_start`/`char_end`. A document returns
 its registered source files separately, preserving include boundaries. A section

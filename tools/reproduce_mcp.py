@@ -111,6 +111,8 @@ def main(argv=None):
                 'qec_status': {},
                 'qec_query_codes': {},
                 'qec_query_performance': {},
+                'qec_query_datagraph': {'kind': 'code', 'view': 'stats'},
+                'qec_query_algebragraph': {'kind': 'decoder', 'view': 'stats'},
             }
             for name, query in queries.items():
                 assert client.call(name, query) == session.invoke(name, query)

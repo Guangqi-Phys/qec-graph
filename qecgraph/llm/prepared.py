@@ -4,7 +4,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 import re
 
-from ..prepared_extraction import METADATA, PreparedSource, excluded_ranges
+from ..prepared_extraction import ENTRY as _ENTRY, METADATA, PreparedSource, excluded_ranges
 from .client import BudgetExceeded, LLMClient
 from .errors import LLMError
 from .extract import (
@@ -18,8 +18,6 @@ from .extract import (
 from .normalize import NormalizedSource
 from .skills import load_skill
 
-
-_ENTRY = "entry.tex"
 
 
 @dataclass(frozen=True)
@@ -90,12 +88,10 @@ def _active_parts(ranges, blocked):
 
 def _evidence(source, result, section):
     allowed = [
-        (a, b, span)
-        for start, end in _active_parts(
+        (a, b, source.span(a, b))
+        for a, b in _active_parts(
             _selected(result, section), excluded_ranges(source.document)
         )
-        for a, b, span in source.pieces(start, end)
-        if span["layer"] == "original"
     ]
     if not any(source.text[a:b].strip() for a, b, _ in allowed):
         return None
@@ -119,14 +115,14 @@ def _masked_view(source, allowed):
     cursor = offset = 0
     for start, end, span in allowed:
         gap = re.sub(r"[^\n]", " ", source.text[cursor:start]).encode()
-        original = source.text[start:end].encode()
-        chunks.extend((gap, original))
+        prepared = source.text[start:end].encode()
+        chunks.extend((gap, prepared))
         offset += len(gap)
         segments.append(
             {
                 "normalized": {
                     "byte_start": offset,
-                    "byte_end": offset + len(original),
+                    "byte_end": offset + len(prepared),
                 },
                 "origin": {
                     "path": span["path"],
@@ -135,7 +131,7 @@ def _masked_view(source, allowed):
                 },
             }
         )
-        offset += len(original)
+        offset += len(prepared)
         cursor = end
     return NormalizedSource(
         source.manifest["source_tree_sha256"],
@@ -171,7 +167,7 @@ def _run_task(source, evidence, client, skill, section):
         return {
             "status": "no_evidence",
             "section": section,
-            "error": "No active original source is available in the selected reading scope",
+            "error": "No active prepared text is available in the selected reading scope",
         }
     common = {"section": section, "evidence": evidence.record}
     try:
@@ -224,10 +220,9 @@ def _reference_spans(source, evidence, offsets, reference):
         raise ValueError("Unrecognized prepared evidence reference")
     start, end = offsets[int(match[2]) - 1], offsets[int(match[3] or match[2])]
     return [
-        span
+        source.span(max(start, lo), min(end, hi))
         for lo, hi in evidence.record["copy_ranges"]
         if max(start, lo) < min(end, hi)
-        for span in source.spans(max(start, lo), min(end, hi))
     ]
 
 
@@ -243,7 +238,7 @@ def verify_semantics(source: PreparedSource, result):
             raise ValueError("Saved semantic evidence differs from the prepared source")
         if task["status"] == "proposed":
             if evidence is None:
-                raise ValueError("Saved proposal has no active original evidence")
+                raise ValueError("Saved proposal has no active prepared evidence")
             _verify_proposal(source, evidence, skill, task)
         elif (task["status"] == "no_evidence") != (evidence is None):
             raise ValueError(
@@ -276,5 +271,5 @@ def _verify_proposal(source, evidence, name, task):
     )
     if task["references"] != _reference_locators(source, evidence, data):
         raise ValueError(
-            "Saved proposal citations differ from their original source locations"
+            "Saved proposal citations differ from their prepared source locations"
         )

@@ -222,6 +222,29 @@ class AIWorkspaceTests(unittest.TestCase):
         self.assertEqual({p: (self.workspace.registry.root / p).read_bytes() for p in old_bytes}, old_bytes)
         self.assertTrue(self.workspace.validate()['passed'])
 
+    def test_offline_refresh_requires_all_proposals_to_revalidate_before_publication(self):
+        from qecgraph.workspace import extraction_tool_identity
+
+        (self.root / 'inputs/paper.tex').write_bytes(TEX)
+        with patch('qecgraph.llm.client.LLMClient.complete_json', return_value=answer({'items': [], 'unresolved': []})):
+            first = self.workspace.sync()['inputs'][0]
+        digest = first['archive_sha256']
+        old = self.workspace.registry.read()[1]
+        changed = {**extraction_tool_identity(), 'parser_version': 'offline-upgrade-fixture'}
+        with patch('qecgraph.workspace.extraction_tool_identity', return_value=changed), patch.object(
+                self.workspace, '_ai_client', side_effect=AssertionError('Unexpected provider')):
+            with patch('qecgraph.llm.review.read_bound_proposal', side_effect=ValueError('Invalid citation')):
+                with self.assertRaisesRegex(ValueError, 'revalidating'):
+                    self.workspace.reprocess_raw([digest], refresh=True)
+            self.assertEqual(self.workspace.registry.read()[1], old)
+            release, results = self.workspace.reprocess_raw([digest], refresh=True)
+        self.assertNotEqual(release, old)
+        current = results[digest]
+        self.assertNotEqual(current['source_snapshot_id'], first['source_snapshot_id'])
+        self.assertEqual({b['run_id'] for b in current['ai_extraction']['written']},
+                         {b['run_id'] for b in first['ai_extraction']['written']})
+        self.assertTrue(self.workspace.validate()['passed'])
+
     def test_changed_entrypoint_does_not_reuse_previous_proposals(self):
         from qecgraph.source.package import unpack
 

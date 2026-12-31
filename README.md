@@ -45,7 +45,13 @@ scientific records. See [preparation boundaries and artifacts](docs/design/DESIG
 The extraction command reads a verified v20 bundle and writes source-bound
 structure, references and literal candidates. Semantic proposals can be selected
 with the same evidence. [Prepared extraction](docs/design/DESIGN.md#55-extraction-from-frozen-preparation)
-The workspace commands below retain their existing import/extraction behavior.
+Use `qec-graph sync --workspace /path/to/workspace --prepared build/prepared/paper`
+to publish the bundle in an initialized workspace. Repeat `--prepared` for more
+bundles, or place their directories in `inputs/` and run `sync`. The verified
+`entry.tex` and its prepared structure supply the text and coordinates for
+extraction, search, citations and rendering. Source mappings stay with the
+preparation audit evidence. Rebuild reuses the archived material. Raw-only inboxes
+retain the direct-import workflow below.
 
 Run these commands in an empty folder, or one containing only `inputs/`. Other
 entries make `init` stop before writing anything.
@@ -67,7 +73,7 @@ qec-graph validate
 `init` never extracts or calls AI. It only prepares the inbox and configuration;
 `qec-graph sync` performs the import. The local parser handles ordinary
 packages. Source upload is disabled by default. With explicit upload opt-in and
-an API key configured, AI can help with eligible parser failures
+a configured provider, AI can help with eligible parser failures
 and ambiguous multi-root packages. Semantic proposal extraction defaults to
 enabled once upload is allowed; set `extract_proposals = false` to skip those skills.
 `max_batch_requests` caps attempts across tasks, retries and parallel packages.
@@ -80,6 +86,27 @@ Successful imports keep the original package in `archive/` and clear its inbox
 copy. Open `human/` in Obsidian and browse one `YYYY/MM/*_thoughts.md` note
 per paper with nine research questions, AI answers and topic tags.
 [Note layout and file ownership](docs/user/workspace.md#obsidian-and-machine-isolation)
+
+## Local browser console
+
+With the Python package installed, run the console from the checkout to use its
+sample manifest. On macOS you can also double-click [tools/console.command](tools/console.command).
+It opens the local page and includes a read-only snapshot if `~/Workspace/QEC-database/.qecgraph/reference` is present.
+
+```sh
+python -m qecgraph.console
+```
+
+The default workspace is `~/Workspace/QEC-database`. Open [the local console](http://127.0.0.1:8765/). Search papers and the five graph
+views, open their source evidence, or start an arXiv update or year backfill.
+Imports run without AI. The bundled test catalog stays separate until you
+choose packages to copy into the main library. You can browse a separate
+machine release with `--reference` and `--reference-release`.
+[Console options and task recovery](docs/user/advanced-usage.md#use-the-local-browser-console)
+
+To use Codex for one paper, [configure GPT-6.2 Sol](docs/user/workspace.md#codex-cli),
+open the paper in the main library and select **运行 AI 提取**. Only a confirmed
+request sends that paper's evidence to the model. Task history reports the outcome.
 
 ## AI extraction
 
@@ -98,6 +125,7 @@ text. The raw query and source resources retain citations and bibliography.
 | Anthropic | `anthropic` | `ANTHROPIC_API_KEY` |
 | OpenRouter | `openai_compatible` | `OPENROUTER_API_KEY` |
 | Claude Code | `cli` | `ANTHROPIC_API_KEY` in bare mode |
+| Codex | `cli` | Existing file-backed Codex CLI login |
 
 The default provider is OpenRouter, with model
 `deepseek/deepseek-v4.1-flash-1017` and proposal extraction enabled. The generated
@@ -134,23 +162,33 @@ several roots remains archived and asks for an entry point instead.
 
 ## How it works
 
-### Four graph views
+### Five graph views
 
-QEC Graph organizes the same sources and records through four connected views:
+QEC Graph organizes the same sources and records through five connected views:
 
 | View | What it helps you understand |
 |---|---|
-| SourceGraph | Where a passage appears, its document structure, context and exact source version |
-| LemmaGraph | Definitions, assumptions, statements, proof text and the status of their dependencies |
-| DataGraph | Which codes, matrices, circuits, noise models, decoders and experiment conditions belong to a result |
+| SourceGraph | Original text including definitions, equations and proofs, with document structure and exact source locations |
+| LemmaGraph | Explicit Theorem, Lemma, Corollary and Conjecture declarations, with source text and line numbers |
+| DataGraph | Code instances, error models and hardware, with source mentions grouped across papers when identity can be established |
+| AlgebraGraph | Reported distance, decoding and circuit optimization methods, their applicability and implementation evidence |
 | ThoughtsGraph | The paper's problems, motivations, approaches, intuitions, assumptions, conclusions, open questions, surprises and side results |
+
+In the console, open LemmaGraph and choose Conjecture to read the authors'
+statements and follow each one to its source lines. A proof is optional.
+[Declaration search and scope](docs/user/data-and-search.md#how-the-five-graphs-work-together)
+
+Use `qec-graph query algebragraph --workspace . --kind decoder --view stats` to
+inspect reported methods and their implementation coverage. `qec-graph ai implement`
+can draft code and tests for a selected method when source upload is authorized.
+[AlgebraGraph queries and implementation evidence](docs/user/data-and-search.md#explore-algebragraph)
 
 ThoughtsGraph uses source-quoted `research_thought` records and typed links.
 Author statements and editorial interpretations stay distinct; AI output remains
 proposed. Generated data, catalog descriptions and human notes use English.
 An opted-in `sync` retries proposals that fail the current extraction contract.
-All four views share identities and provenance. See
-[graph roles and thought queries](docs/user/data-and-search.md#how-the-four-graphs-work-together).
+All five views share identities and provenance. See
+[graph roles and thought queries](docs/user/data-and-search.md#how-the-five-graphs-work-together).
 
 ### Publication pipeline
 
@@ -184,7 +222,7 @@ validation leaves the previous release readable. Human notes are never knowledge
 | Research model | `qecgraph.research` records, typed record kinds and relations, field evidence, explicit unknown/conflict states |
 | Review evidence | Explicit record revisions and hash-bound eligibility, with stale evidence excluded by default |
 | Query | Exact filters, bounded context, dependency/impact traversal, code/performance/software queries |
-| MCP | Eight research tools or two generic search/fetch tools; registered resources, budgets and one pinned release per session |
+| MCP | Research tools or two generic search/fetch tools, with registered resources, budgets and one pinned release per session |
 | Knowledge retrieval | Full source/section/outline reads, optional local or external embeddings, hybrid search, task contexts and coverage reports |
 | AI assistance | Optional provider config, source-mapped normalization of multiple TeX roots, proposed theorem/assumption/data/thought extraction |
 | Human view | One Obsidian thoughts note per paper, with topic tags, bibliographic properties and nine questions |
@@ -198,7 +236,8 @@ validation leaves the previous release readable. Human notes are never knowledge
 | Source extraction | `pylatexenc==2.10`, source-preserving spans, include/resource resolution, explicit diagnostics, content-checked incremental AST cache |
 | Research records | `qecgraph.research` kinds such as `quantum_code`, `check_matrix`, `distance_estimate`, `performance_curve`, `experiment` and `software_usage` |
 | Review and evidence | `proposal` / `review` envelopes, field-level evidence, reviewed dependency closure, stale and unbound states excluded by default |
-| Read queries | `search`, `show`, `deps`, `impact`, `context`, `codes`, `performance`, `software`; SQLite/FTS5 with a deterministic fallback |
+| Read queries | `search`, `show`, `deps`, `impact`, `context`, `codes`, `performance`, `datagraph`, `algebragraph`, `software`. SQLite/FTS5 search has a deterministic fallback. |
+| Browser console | Loopback-only graph search, source evidence, and a resumable arXiv import queue |
 | MCP server | local stdio JSON-RPC `2025-06-18`, read-only tools, source resources, per-call budgets, no path or shell arguments |
 | Human view | deterministic `human/YYYY/MM/*_thoughts.md` notes, per-file atomic writes, obsolete-note cleanup, `human_stale` recovery |
 | AI layer | provider adapters, schema-bound client, versioned skills, source-mapped normalization and reviewable proposals |
@@ -234,7 +273,7 @@ strict deployment.
 
 ### Read tools
 
-Workspace MCP defaults to eight `research` tools, including `qec_list_papers`.
+Workspace MCP defaults to the `research` profile, including `qec_list_papers`.
 Use `--profile compatible` for generic `search`/`fetch` with registered
 public citation URLs. See [knowledge queries](docs/user/data-and-search.md#document-reading-profiles)
 for full-source reading, vector configuration and task context examples.
@@ -244,6 +283,8 @@ for full-source reading, vector configuration and task context examples.
 | Papers and source text | `qec_list_papers`, `qec_search`, `qec_fetch` |
 | Context and relations | `qec_get_context`, `qec_trace` |
 | Exact filters and status | `qec_query_codes`, `qec_query_performance`, `qec_status` |
+| DataGraph discovery | `qec_query_datagraph` |
+| AlgebraGraph discovery | `qec_query_algebragraph` |
 
 Results report scope, provenance, and truncation. Source locations use half-open Unicode codepoint ranges.
 
@@ -335,7 +376,7 @@ Use `qec-graph mcp config --machine /path/to/machine` for a machine-only mount.
 | Run the shortest example | [Quick start](docs/user/quickstart.md) |
 | Configure a workspace, archive or Obsidian | [Workspace guide](docs/user/workspace.md) |
 | Search records, codes or performance data points | [Data and search](docs/user/data-and-search.md) |
-| Understand the four graphs and read research thoughts | [Graph roles and ThoughtsGraph](docs/user/data-and-search.md#how-the-four-graphs-work-together) |
+| Understand the five graphs and read research thoughts | [Graph roles and ThoughtsGraph](docs/user/data-and-search.md#how-the-five-graphs-work-together) |
 | Look up commands, exit codes or release checks | [Advanced usage](docs/user/advanced-usage.md) |
 | Understand identities, evidence and publication | [System design](docs/design/DESIGN.md) |
 | Browse the documentation index | [docs/README.md](docs/README.md) |

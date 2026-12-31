@@ -87,3 +87,19 @@ def _emit_tool_result(args, result):
         return report_error(error, args.command, json_mode=True)
     print_json(result)
     return error.exit_code
+
+
+def domain_graph(args):
+    fields = ('kind', 'view', 'query', 'code', 'identifier', 'names', 'implementation', 'relation',
+              'source_version_id', 'n', 'k', 'd', 'limit', 'offset', 'max_chars', 'mention_limit', 'mention_offset')
+    arguments = {field: value for field in fields if (value := getattr(args, field, None)) is not None}
+    session = _workspace_session(args, profile='research')
+    if getattr(args, 'legacy', False):
+        arguments['graph'] = 'legacy'
+    tool = 'qec_query_algebragraph' if args.command == 'query-algebragraph' else 'qec_query_datagraph'
+    result = session.invoke(tool, arguments)
+    if result['ok'] and not args.json and not args.quiet and args.view in ('stats', 'compare'):
+        from ..render import print_domain_graph
+        print_domain_graph(result['data'])
+        return 0
+    return _emit_tool_result(args, result)

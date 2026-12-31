@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Align the console and new LemmaGraph exports on explicit Theorem, Lemma,
+  Corollary and Conjecture declarations. Entries link to source text and line
+  numbers without requiring a proof. SourceGraph retains the full source.
+  Older snapshots stay immutable.
+- Document the five console views, including DataGraph for code instances,
+  noise models and hardware, and AlgebraGraph for distance, decoding and
+  circuit optimization methods.
+
 - Bound preparation read-path work: parse only consumed sources that literally contain a tcolorbox declaration command, cache validated source paths per read, and reuse verified material reads for syntax probes. Reject `\renewcommand`/`\NewDocumentCommand`-shadowed declaration evidence. The v19 gate, material bytes and acceptance counts are unchanged.
 - Refactor preparation into acyclic shared artifact/reference primitives, one native execution adapter, explicit per-attempt material state and independent read validation. Reuse derived-build wiring and scoped AUX/projection indexes while preserving the v19 gate, source bytes, CLI and material schemas. Add architecture guards, v19 artifact characterization and retained-material comparison tooling.
 

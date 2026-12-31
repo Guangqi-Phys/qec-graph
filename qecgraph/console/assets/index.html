@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="page-type" content="software"><meta name="site-kind" content="software">
+<meta name="qec-token" content="__QEC_TOKEN__">
+<meta name="description" content="本地管理量子纠错论文，检索五类图谱并分批更新 arXiv。">
+<meta name="theme-color" content="#111214">
+<title>QEC Graph · 研究控制台</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/style.css">
+<script src="/app.js"></script>
+</head>
+<body>
+<a href="#main" class="skip">跳到正文</a>
+<aside id="side" aria-label="工作区导航">
+  <div class="brandRow">
+    <a class="brand" href="#home">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#9db5ff" d="M16 1 29 8.5 16 16 3 8.5Z"/>
+        <path fill="#6689fc" d="M2 10.5 15 18v13L2 23.5Z"/>
+        <path fill="#4565dc" d="M30 10.5 17 18v13l13-7.5Z"/>
+        <path d="m9 13 7-4 7 4v7l-7 4-7-4Z"/>
+        <circle cx="16" cy="9" r="2.4"/><circle cx="9" cy="20" r="2.4"/><circle cx="23" cy="20" r="2.4"/>
+      </svg>QEC Graph
+    </a>
+    <button id="closeSide" class="ghost square" aria-label="收起导航" data-icon="close"></button>
+  </div>
+  <form id="global" role="search" aria-label="全局搜索">
+    <label for="globalInput"><span data-icon="search"></span>搜索</label>
+    <input id="globalInput" type="search" maxlength="300" aria-label="搜索论文和图谱" aria-keyshortcuts="Meta+k Control+k" placeholder="论文和图谱" autocomplete="off">
+    <kbd>⌘ K</kbd>
+  </form>
+  <nav id="nav" aria-label="控制台"></nav>
+  <nav id="shortcuts" aria-label="快速访问"></nav>
+  <footer>
+    <button id="workspaceInfo" aria-label="查看工作区信息" title="工作区信息">
+      <span class="workspaceIcon" data-icon="database"></span>
+      <span class="fill"><strong id="workname">QEC Graph</strong>
+        <small><i class="dot" id="dot"></i><span id="connection">正在连接</span></small>
+      </span>
+      <span data-icon="info"></span>
+    </button>
+  </footer>
+</aside>
+<div id="scrim" hidden></div>
+<div id="shell">
+  <header class="top">
+    <button id="railBtn" class="ghost square" data-icon="rail" aria-controls="side" aria-expanded="true" aria-label="切换侧栏" title="切换侧栏"></button>
+    <strong id="crumb">总览</strong><span id="context"></span>
+    <div class="tools">
+      <span class="today"><span data-icon="calendar"></span><time id="today"></time></span>
+      <button id="searchBtn" class="ghost square" data-icon="search" aria-label="全局搜索" title="搜索论文和图谱"></button>
+      <button id="jobsBtn" class="ghost square" aria-label="任务记录" title="任务记录" data-icon="history"></button>
+      <button id="reload" class="ghost square" aria-label="刷新工作区" title="刷新工作区" data-icon="refresh"></button>
+      <button id="themeBtn" class="ghost square" aria-label="切换主题" title="切换主题"><span data-icon="sun"></span><span data-icon="moon"></span></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1" data-enter><div class="loading">正在读取本地工作区…</div></main>
+</div>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

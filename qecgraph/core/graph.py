@@ -141,7 +141,8 @@ class _GraphBuilder:
         self.add_node({"id": self.document_id, "kind": "document", "title": next((b["title_tex"] for b in self.blocks
                                                         if b["kind"] == "title" and b.get("title_tex")), self.project_id),
                   "origin": "parser", "data": {"entry": self.parsed["entry"], "project_source_hash": self.project_source_hash,
-                                                "macro_definitions": self.parsed.get('macro_definitions', [])}})
+                                                "macro_definitions": self.parsed.get('macro_definitions', []),
+                                                **({'prepared': self.parsed['prepared']} if 'prepared' in self.parsed else {})}})
         for path, file in self.files.items():
             self.add_node({"id": self.file_id(path), "kind": "source_file", "title": path, "origin": "parser",
                       "data": {"path": path, "sha256": file["sha256"], "encoding": file["encoding"]}})
@@ -175,6 +176,8 @@ class _GraphBuilder:
                                **({'bibliography_key': block['bibliography_key'],
                                    'bibliography_ids': citation_identifiers(block['latex'])}
                                   if 'bibliography_key' in block else {}),
+                               **block.get('prepared_data', {}),
+                               **({'prepared_spans': block['prepared_spans']} if 'prepared_spans' in block else {}),
                                "identity_basis": "label" if owned_labels else "content_and_occurrence",
                                "semantic_context_sha256": self.project_source_hash}})
             for label in owned_labels:
@@ -206,10 +209,10 @@ class _GraphBuilder:
             if inclusion.get("to") in self.files and inclusion["from"] in self.files:
                 self.edge(self.file_id(inclusion["from"]), self.file_id(inclusion["to"]), "includes", evidence=inclusion)
 
-        bibliography_entries = defaultdict(list)
+        self.bibliography_entries = defaultdict(list)
         for block in self.blocks:
             if 'bibliography_key' in block:
-                bibliography_entries[block['bibliography_key']].append(self.key_to_id[block['key']])
+                self.bibliography_entries[block['bibliography_key']].append(self.key_to_id[block['key']])
 
         # Preserve explicit syntax; ordinary references never become checked dependencies.
         for block in self.blocks:
@@ -217,32 +220,53 @@ class _GraphBuilder:
             for reference in block.get("references", []):
                 kind = reference["kind"]
                 for label in reference["targets"]:
-                    evidence = {"method": "latex_" + kind, "source": reference.get("source"), "label": label}
-                    if kind == "cite":
-                        self.add_citation(identifier, label, bibliography_entries.get(label, []), evidence)
-                        continue
-                    target = self.resolve_label(label, reference.get("source"))
-                    unresolved = self.nodes[target]["kind"] == "unresolved_reference"
-                    if kind == "uses":
-                        if block["kind"] in MATHEMATICS:
-                            self.edge(identifier, target, "depends_on_declared", "unresolved" if unresolved else "declared", evidence)
-                        else:
-                            # A dependency annotation outside a mathematical block keeps
-                            # its textual meaning but is not a typed proof dependency.
-                            self.diag("uses_outside_mathematics",
-                                      "\\uses outside a mathematical block is preserved as a reference",
-                                      reference.get("source") or block["source"])
-                            self.edge(identifier, target, "references", "unresolved" if unresolved else "observed", evidence)
-                    elif kind == "proves":
-                        if block["kind"] != "proof":
-                            self.diag("proves_outside_proof", "\\proves found outside a proof block", reference.get("source"))
-                            continue
-                        if not unresolved and self.nodes[target]["kind"] not in STATEMENTS:
-                            self.diag("invalid_proof_target", f"Proof target {label!r} is not a theorem-like node", reference.get("source"))
-                            continue
-                        self.edge(identifier, target, "proof_of", "unresolved" if unresolved else "declared", evidence)
-                    else:
-                        self.edge(identifier, target, "references", "unresolved" if unresolved else "observed", evidence)
+                    self.add_reference(block, identifier, kind, label, reference)
+
+    def add_reference(self, block, identifier, kind, label, reference):
+        evidence = {"method": "latex_" + kind, "source": reference.get("source"), "label": label}
+        if 'prepared' in reference:
+            self.add_prepared_reference(identifier, kind, label, reference['prepared'], evidence)
+            return
+        if kind == "cite":
+            self.add_citation(identifier, label, self.bibliography_entries.get(label, []), evidence)
+            return
+        target = self.resolve_label(label, reference.get("source"))
+        unresolved = self.nodes[target]["kind"] == "unresolved_reference"
+        if kind == "uses":
+            if block["kind"] in MATHEMATICS:
+                self.edge(identifier, target, "depends_on_declared", "unresolved" if unresolved else "declared", evidence)
+            else:
+                # A dependency annotation outside a mathematical block keeps
+                # its textual meaning but is not a typed proof dependency.
+                self.diag("uses_outside_mathematics",
+                          "\\uses outside a mathematical block is preserved as a reference",
+                          reference.get("source") or block["source"])
+                self.edge(identifier, target, "references", "unresolved" if unresolved else "observed", evidence)
+        elif kind == "proves":
+            if block["kind"] != "proof":
+                self.diag("proves_outside_proof", "\\proves found outside a proof block", reference.get("source"))
+                return
+            if not unresolved and self.nodes[target]["kind"] not in STATEMENTS:
+                self.diag("invalid_proof_target", f"Proof target {label!r} is not a theorem-like node", reference.get("source"))
+                return
+            self.edge(identifier, target, "proof_of", "unresolved" if unresolved else "declared", evidence)
+        else:
+            self.edge(identifier, target, "references", "unresolved" if unresolved else "observed", evidence)
+
+    def add_prepared_reference(self, identifier, kind, label, binding, evidence):
+        keys = list(dict.fromkeys(self.key_to_id[key] for key in binding['keys']))
+        relation = 'cites' if kind == 'cite' else 'references'
+        evidence = {**evidence, 'method': 'prepared_' + kind, 'binding_status': binding['status']}
+        if binding['status'] == 'resolved' and len(keys) == 1:
+            self.edge(identifier, keys[0], relation, evidence=evidence)
+            return
+        target = ('citation:' if kind == 'cite' else 'unresolved:') + self.project_id + ':' + hash_text(
+            canonical([label, binding['status'], keys]))[:24]
+        if target not in self.nodes:
+            self.add_node({'id': target, 'kind': 'citation_key' if kind == 'cite' else 'unresolved_reference',
+                           'origin': 'parser', 'title': label, 'review_status': 'needs_review',
+                           'data': {'label': label, 'reason': binding['status'], 'candidate_ids': keys}})
+        self.edge(identifier, target, relation, 'unresolved', evidence)
 
     def infer_adjacent_proofs(self) -> None:
         # A neighbouring proof is a candidate association, never a verified claim.
@@ -427,16 +451,29 @@ class _GraphBuilder:
             graph["structure_recovery"] = self.parsed["structure_recovery"]
             if graph["extraction_status"] != "partial":
                 graph["extraction_status"] = "recovered_proposed"
+        if "prepared" in self.parsed:
+            graph["prepared"] = self.parsed["prepared"]
+            if graph["prepared"]["status"] == "partial":
+                graph["extraction_status"] = "partial"
         return graph
 
 
-def views(graph):
+def views(graph, source_text=None):
+    from .lemma import lemma_nodes, RULE_VERSION
+
+    def file_text(version, path):
+        return source_text[path] if source_text is not None else ''
+
     all_nodes = {n["id"]: n for n in graph["nodes"]}
     source_ids = {n["id"] for n in graph["nodes"] if n["origin"] == "parser"}
-    lemma_ids = {n["id"] for n in graph["nodes"] if n["kind"] in MATHEMATICS}
     data_ids = {n["id"] for n in graph["nodes"] if n["origin"] in {"sidecar", "catalog"} or n["kind"] in {"table", "figure", "asset"}}
-    result = {}
-    for name, base in (("sourcegraph", source_ids), ("lemmagraph", lemma_ids), ("datagraph", data_ids)):
+    declarations = {n["id"]: n for n in lemma_nodes(graph["nodes"], file_text)}
+    result = {"lemmagraph": {"view": "lemmagraph", "snapshot_id": graph.get("snapshot_id"),
+                             "rule_version": RULE_VERSION,
+                             "nodes": [declarations[key] for key in sorted(declarations)],
+                             "edges": [e for e in graph["edges"] if e["source"] in declarations
+                                       and e["target"] in declarations]}}
+    for name, base in (("sourcegraph", source_ids), ("datagraph", data_ids)):
         selected = set(base)
         relevant = [e for e in graph["edges"] if (e["source"] in base or e["target"] in base)
                     and e["relation"] not in {"defined_in", "contains", "includes"}]

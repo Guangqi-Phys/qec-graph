@@ -98,7 +98,8 @@
             "type": "string",
             "minLength": 1
           },
-          "structure_recovery": {"$ref": "#/$defs/structure_binding"}
+          "structure_recovery": {"$ref": "#/$defs/structure_binding"},
+          "prepared_material_sha256": {"$ref": "#/$defs/sha256"}
         },
         "required": [
           "id",
@@ -119,12 +120,22 @@
         "properties": {
           "status": {
             "enum": ["archived_only", "processing_completed", "needs_entrypoint", "ai_failed", "parse_failed",
-                     "damaged_archive", "limit_exceeded", "unsafe_archive", "unsupported_encoding", "unsupported_format"]
+                     "damaged_archive", "limit_exceeded", "unsafe_archive", "unsupported_encoding", "unsupported_format",
+                     "prepared_partial"]
           },
           "semantic_status": {"enum": ["not_extracted", "semantic_pending"]},
           "processor": {
             "type": "string",
             "minLength": 1
+          },
+          "preparation": {
+            "type": "object",
+            "required": ["material_sha256", "status"],
+            "properties": {
+              "material_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "status": {"enum": ["ready", "partial", "invalid"]}
+            },
+            "additionalProperties": false
           },
           "format": {
             "type": "string",
@@ -196,6 +207,22 @@
               "minLength": 1
             }
           },
+          "arxiv_submissions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "title", "published", "updated", "authors"],
+              "properties": {
+                "id": {"type": "string", "minLength": 1, "maxLength": 128},
+                "title": {"type": "string", "minLength": 1},
+                "authors": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "published": {"type": "string", "format": "date-time"},
+                "updated": {"type": "string", "format": "date-time"}
+              }
+            }
+          },
           "entrypoint_candidates": {
             "type": "array",
             "items": {
@@ -223,9 +250,13 @@
               "type": "object",
               "required": ["encoding", "original_sha256"],
               "properties": {
-                "encoding": {"enum": ["iso-8859-1", "iso-8859-15", "cp1252"]},
-                "original_sha256": {"$ref": "#/$defs/sha256"}
+                "encoding": {"enum": ["iso-8859-1", "iso-8859-2", "iso-8859-15", "cp1252", "mac_roman", "gbk", "big5", "shift_jis"]},
+                "original_sha256": {"$ref": "#/$defs/sha256"},
+                "multibyte_char_offsets": {"type": "array", "items": {"type": "integer", "minimum": 0}}
               },
+              "if": {"properties": {"encoding": {"enum": ["gbk", "big5", "shift_jis"]}}},
+              "then": {"required": ["multibyte_char_offsets"]},
+              "else": {"not": {"required": ["multibyte_char_offsets"]}},
               "additionalProperties": false
             }
           },
@@ -329,6 +360,11 @@
       "type": "object",
       "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
     },
+    "implementations": {
+      "type": "object",
+      "propertyNames": {"pattern": "^method:[0-9a-f]{64}$"},
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
     "generated_research": {
       "type": "object",
       "additionalProperties": {
@@ -349,7 +385,14 @@
               "additionalProperties": false
             }
           },
-          "code_parameters_mentions": {"type": "integer", "minimum": 0}
+          "code_parameters_mentions": {"type": "integer", "minimum": 0},
+          "datagraph": {
+            "type": "object", "additionalProperties": false, "required": ["processor", "sha256"],
+            "properties": {
+              "processor": {"type": "string", "minLength": 1},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
         },
         "additionalProperties": false
       }

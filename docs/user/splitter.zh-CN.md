@@ -99,7 +99,7 @@ python3 -m qecgraph.source.splitter examples/paper/main.tex \
 | `nodes/table/`、`nodes/figure/` | 表格和图片环境片段与记录 |
 | `nodes/section/`、`nodes/paragraph/` 等 | 其他已识别的语义块 |
 | `graph.json`、`graph.sqlite` | 同一套完整图和可查询投影 |
-| `sourcegraph.json`、`datagraph.json`、`lemmagraph.json` | 从完整图生成的三种视图 |
+| `sourcegraph.json`、`datagraph.json`、`lemmagraph.json` | 分别提供原文片段、数据证据与声明。新导出的 LemmaGraph 只收录可识别写法中明确声明的定理、引理、推论与猜想，附原文和行号。SourceGraph 保留证明文字、定义与公式。 |
 | `report.json` | 诊断、计数和待审核关系 |
 | `manifest.json` | 输入指纹、输出清单和文件哈希 |
 
@@ -212,7 +212,9 @@ qecgraph split path/to/main.tex \
 
 源码字符位置按 UTF-8 解码后的 Unicode codepoint 计数，区间是 `[char_start, char_end)`；行号从 1 开始。文件 SHA-256 对原始 bytes 计算，保留 CRLF 等原始细节。
 
-解析器可识别由 `\newcommand` 等直接声明的无参数环境别名，例如 `\be` 作为 `\begin{equation}`，并保留片段中的原始写法。对于 `\iftrue`、`\iffalse`，以及能从前置声明确认宏已定义的 `\ifdefined`，解析器选择可判定的分支并记录诊断。被包含的文件可使用调用处可见的这些声明。
+解析器可识别由 `\newcommand` 等直接声明的无参数环境别名，例如 `\be` 作为 `\begin{equation}`，并保留片段中的原始写法。对于 `\iftrue`、`\iffalse`，以及能从前置声明确认宏已定义的 `\ifdefined`，解析器选择可判定的分支并记录诊断。被包含的文件可使用调用处可见的这些声明。导言区直接引入的文件可向正文和章节提供字面成对的环境起止别名，包括无参数的 `\def` 定义，例如 `\def\be{\begin{equation}}`。对于未配对的正文左花括号，只有命中已知模式且重新严格解析成功时才在解析视图中忽略它，并用警告标出原字符的位置。
+
+正文解析还会跟随 `import` 宏包的双参数文件引入命令及带星号的写法。例如 `\subimport*{chapter/}{part}` 会优先从当前文件所在目录解析 `chapter/part.tex`。来源位置指向被引入文件。目录和文件名须为项目内的字面路径，动态路径会给出诊断。
 
 解析器不运行 TeX 或 Lean，也不展开任意用户宏。无法静态判定的条件、重复 include、循环 include、缺失资源和不支持的配置会进入诊断。完整状态 `complete_for_supported_syntax` 只说明受支持的语法处理完成。
 

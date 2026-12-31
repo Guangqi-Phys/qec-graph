@@ -16,6 +16,7 @@
 | 重算/检查准备验收 | `python tools/report_preparation.py --manifest test-sources/arxiv-sources/manifest.json --replay build/preparation-replay --cases validation/preparation_cases.json --out build/preparation-acceptance.json --check` |
 | 稳定准备材料行为保持 | `python tools/compare_preparation.py --baseline /path/to/baseline-replay --current /path/to/current-replay --out build/preparation-comparison.json` |
 | 从固定 v20 材料提取 | `python tools/extract_prepared.py build/prepared/paper --out build/extracted/paper.json` |
+| 按阶段回放固定语料 | `python tools/reproduce_pipeline.py all --manifest test-sources/arxiv-sources/manifest.json --out build/pipeline-replay` |
 | 端到端抽取和查询复现 | `python tools/reproduce.py --out build/reproduce` |
 | 直接阅读 / 搜索 / 任务上下文证据 | `python tools/reproduce_knowledge.py --out build/knowledge-synthetic.json --include-payloads` |
 | 已登记真实来源阅读（只读） | `python tools/reproduce_knowledge.py --machine /path/to/machine --out build/knowledge-real.json --include-payloads` |
@@ -40,6 +41,32 @@ manifest 哈希，已有的 ready 发布可以继续保留。
 提取复用已保留的 v20 材料。同一提取命令加 `--check` 可以离线复核来源单元与已保存的提议引证。
 [交接评审](../docs/reviews/review-2026-11-18-prepared-extraction/01-contract-gap-and-rollout.zh-CN.md)
 记录真实语料结果和科学验收状态。
+
+完整回放 48 个输入时，使用历史准备命令登记的支持文件目录。
+
+```sh
+python tools/reproduce_pipeline.py all --manifest test-sources/arxiv-sources/manifest.json \
+  --out build/pipeline-replay --entries validation/preparation_entries.json \
+  --cases validation/preparation_cases.json --jobs 4 \
+  --support-dir build/compile-first/dependencies \
+  --support-dir build/compile-first/historical-revtex
+```
+
+将 `all` 换成阶段名即可在独立进程中运行该阶段。
+
+| 阶段 | 读取 | 写入 |
+|---|---|---|
+| `prepare` | 原始包、入口提示和固定支持文件 | `prepared/results.json` 和准备材料 |
+| `extract` | 准备回执和已复核的材料 | `extraction.json` 和经校验的逐篇 JSON |
+| `publish` | 准备回执和经校验的材料包 | `sync --prepared --no-human` 写入临时工作区和 `publication.json` |
+| `validate` | 发布回执和对应的固定工作区版本 | `validation.json` |
+| `read` | 发布回执和对应的固定 machine release | `reading.json` 和 `knowledge.json` |
+| `render` | 发布回执和对应的固定 machine release | 生成的笔记和 `rendering.json` |
+| `summary` | 各阶段报告 | 含逐篇结果和 release 绑定核对的 `summary.json` |
+
+汇总将每篇已发布快照里的提取结果和独立提取回执做 SHA-256 比对，并核验阅读文件与坐标使用准备稿。
+PDF 反例和部分完成的材料保留对应状态。`all` 或 `summary` 的退出码 2 表示验收检查未通过。
+退出码 1 表示阶段执行或报告出错。回放不调用模型。阅读检查是机械探针，报告单列全文读取的预算限制。
 
 完整回放需要准备 `test-sources/arxiv-sources/` 中的外部清单、原始包及历史报告列出的支持文件。
 干净检出提供入口配置和探针配置。固定语料为 47 篇 TeX 和一个 PDF 反例。报告列出来源保真、书目结构、最终 TeX 诊断、

@@ -63,14 +63,19 @@ class SourceTree:
         candidates = []
         encoding_errors = []
         for name, raw in self.files.items():
-            if PurePosixPath(name).suffix.lower() != '.tex':
+            path = PurePosixPath(name)
+            suffix = path.suffix.lower()
+            if suffix not in ('', '.doc', '.tex') or (not suffix and path.name.startswith('.')):
+                continue
+            if suffix == '.doc' and (_NON_TEX_PREFIX.match(raw) or _BINARY_CONTROL.search(raw)):
                 continue
             try:
                 body = _tex_body(raw)
             except UnicodeDecodeError:
-                encoding_errors.append(name)
+                if suffix == '.tex':
+                    encoding_errors.append(name)
                 continue
-            if _DOCUMENT_CLASS.search(body) and _BEGIN_DOCUMENT.search(body):
+            if _document_entry(body, complete=suffix != '.tex'):
                 candidates.append(name)
         if not candidates and encoding_errors:
             raise PackageError('unsupported_encoding',
@@ -79,15 +84,30 @@ class SourceTree:
         return sorted(candidates)
 
 
-_DOCUMENT_CLASS = re.compile(r'\\documentclass\s*(?:\[[^\]]*\]\s*)?\{')
+_DOCUMENT_CLASS = re.compile(r'\\(?:documentclass|documentstyle)\s*(?:\[[^\]]*\]\s*)?\{')
 _BEGIN_DOCUMENT = re.compile(r'\\begin\s*\{document\}')
 _TEX = re.compile(r'\\(?:documentclass|documentstyle|begin|input|def|newcommand|section)\b')
 _NON_TEX_PREFIX = re.compile(br'\s*(?:<html|<!doctype|%pdf-)', re.I)
+_BINARY_CONTROL = re.compile(br'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _WINDOWS_RESERVED = re.compile(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$', re.I)
 
 
 def _tex_body(raw):
-    return re.sub(r'(?<!\\)%[^\r\n]*', '', raw.decode('utf-8'))
+    return re.sub(r'\\[^\r\n]|%[^\r\n]*', lambda m: '' if m[0].startswith('%') else m[0],
+                  raw.decode('utf-8'))
+
+
+def _document_entry(text, *, complete=False):
+    from .assembly import document_bounds
+    from .entry import legacy_document, literal_entry_view
+
+    if _DOCUMENT_CLASS.search(text) and _BEGIN_DOCUMENT.search(text):
+        if not complete:
+            return True
+        begin, _, end = document_bounds(text)
+        if begin is not None and end is not None and _DOCUMENT_CLASS.search(literal_entry_view(text)[:begin]):
+            return True
+    return legacy_document(text) is not None
 
 
 def _path(name, limits):
@@ -225,6 +245,25 @@ def _check_zip_members(stream, maximum):
     raise PackageError('limit_exceeded', 'Too many archive members')
 
 
+def _valid_tar_trailer(stream, offset, size):
+    marker_bytes = 2 * tarfile.BLOCKSIZE
+    stream.seek(offset)
+    if stream.read(marker_bytes) != bytes(marker_bytes):
+        return False
+    padding_start = offset + marker_bytes
+    padding_size = size - padding_start
+    record_size = tarfile.RECORDSIZE
+    if 0 < padding_size < record_size <= padding_start and size % record_size == 0:
+        padding = stream.read(padding_size)
+        if padding == bytes(padding_size):
+            return True
+        # Some old tar writers reused the previous physical record's buffer
+        # when writing the final two zero blocks. Accept only that exact suffix.
+        stream.seek(padding_start - record_size)
+        return stream.read(padding_size) == padding
+    return all(chunk.count(0) == len(chunk) for chunk in iter(lambda: stream.read(_CHUNK_BYTES), b''))
+
+
 def _unpack(stream, size, compressed, limits, encoding=None):
     prefix = stream.read(262)
     stream.seek(0)
@@ -251,23 +290,25 @@ def _unpack(stream, size, compressed, limits, encoding=None):
                 if item.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) or item.issparse():
                     raise PackageError('unsafe_archive', 'Linked or special tar member')
                 tree.add(item.name, item.isdir(), item.size, lambda: archive.extractfile(item))
-            trailer_size = size - archive.offset
-            if trailer_size < 1024:
+            if not _valid_tar_trailer(stream, archive.offset, size):
                 raise PackageError('damaged_archive', 'Tar missing a valid zero-block trailer')
-            stream.seek(archive.offset)
-            while chunk := stream.read(_CHUNK_BYTES):
-                if chunk.count(0) != len(chunk):
-                    raise PackageError('damaged_archive', 'Tar missing a valid zero-block trailer')
         return SourceTree('tar.gz' if compressed else 'tar', tree.files)
     if size > min(limits.member_bytes, limits.expanded_bytes):
         raise PackageError('limit_exceeded', 'Standalone source exceeds expanded byte limit')
     stream.seek(0)
     raw = stream.read()
+    header = raw.lstrip()
+    if header.startswith(b'%!PS-Adobe-'):
+        raise PackageError('unsupported_format',
+                           'PostScript document supplied without TeX source; no structural graph was built')
+    if header.startswith(b'%PDF-'):
+        raise PackageError('unsupported_format',
+                           'PDF document supplied without TeX source; no structural graph was built')
     if _NON_TEX_PREFIX.match(raw) or b'\x00' in raw:
         raise PackageError('unsupported_format', 'Expected TeX source, not PDF, HTML or binary data')
     projected, _ = project_encoding(raw, encoding)
     text = _tex_body(projected)
-    if not _TEX.search(text):
+    if not _TEX.search(text) and not _document_entry(text):
         raise PackageError('unsupported_format', 'No recognizable standalone TeX syntax')
     return SourceTree('gzip_tex' if compressed else 'tex', {'main.tex': raw})
 

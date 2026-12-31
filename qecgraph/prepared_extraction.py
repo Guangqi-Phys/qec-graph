@@ -1,18 +1,19 @@
 """Project the current prepared bundle into a source-bound extraction."""
 
 from bisect import bisect_right
+from functools import cached_property
 from pathlib import Path
 
-from .preparation.artifacts import SourceIndex, digest, safe_path
+from .preparation.artifacts import SourceIndex, digest
 from .preparation.contract import read_material
-from .preparation.projection import original_locator
 from .preparation.reference_syntax import group
 from .source.extraction import notation_matches
 from .validators import packaged_validator
 
 
 SCHEMA = "qecgraph.prepared_extraction/1"
-RULE_VERSION = "prepared-extract-v1"
+RULE_VERSION = "prepared-extract-v2"
+ENTRY = "entry.tex"
 METADATA = frozenset({"title", "author", "date"})
 _CAPTIONS = frozenset({"caption", "captionof"})
 _STATEMENTS = frozenset(
@@ -47,90 +48,27 @@ _NOTATION = {
 
 
 class PreparedSource:
-    """Read a hash-bound bundle and translate entry ranges to source pieces."""
+    """Verify the preparation bundle and expose its canonical document."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, expected_manifest_sha256=None, capture_files=False):
         manifest_file = root / "manifest.json"
         if root.is_symlink() or manifest_file.is_symlink():
             raise ValueError("Linked preparation directory or manifest")
-        self.manifest_sha256 = digest(manifest_file.read_bytes())
+        self.manifest_sha256 = expected_manifest_sha256 or digest(manifest_file.read_bytes())
         self.material = read_material(
-            root, expected_manifest_sha256=self.manifest_sha256
+            root, expected_manifest_sha256=self.manifest_sha256, capture_files=capture_files,
         )
         self.root = root.resolve()
         self.manifest = self.material["manifest"]
         self.document = self.material["document"]
         self.text = self.material["entry_tex"]
-        mapping = self.material["source_map"] or {}
-        self.segments = mapping.get("segments", [])
-        self.starts = [item["out_char_start"] for item in self.segments]
-        projection = self.material["source_projection"] or {}
-        self.projections = (
-            {row["path"]: row for row in projection.get("files", [])}
-            if projection.get("verified")
-            else {}
-        )
-        self.indices: dict[str, SourceIndex] = {}
 
-    def _index(self, path):
-        if path not in self.indices:
-            folder = "projected-sources/" if path in self.projections else "sources/"
-            name = folder + safe_path(path)
-            target = self.root / name
-            if any(
-                p.is_symlink()
-                for p in (target, *target.parents)
-                if p.is_relative_to(self.root)
-            ):
-                raise ValueError("Linked preparation source")
-            raw = target.read_bytes()
-            if digest(raw) != self.manifest["artifacts"][name]:
-                raise ValueError("Preparation source changed during extraction")
-            self.indices[path] = SourceIndex(raw, "utf-8")
-        return self.indices[path]
+    @cached_property
+    def entry_index(self):
+        return SourceIndex(self.text.encode("utf-8"))
 
-    def pieces(self, start, end):
-        if not 0 <= start < end <= len(self.text):
-            raise ValueError("Extraction entry range is out of bounds")
-        offset = start
-        for index in range(
-            max(0, bisect_right(self.starts, start) - 1), len(self.segments)
-        ):
-            segment = self.segments[index]
-            low = max(start, segment["out_char_start"])
-            high = min(end, segment["out_char_end"])
-            if low >= end:
-                break
-            if high <= low:
-                continue
-            if low != offset:
-                raise ValueError("Extraction entry range has no continuous mapping")
-            span = self._source_span(segment, low, high)
-            yield low, high, span
-            offset = high
-        if offset != end:
-            raise ValueError("Extraction entry range has no complete source mapping")
-
-    def _source_span(self, segment, low, high):
-        path = segment["path"]
-        source = self._index(path)
-        start = segment["char_start"] + low - segment["out_char_start"]
-        end = start + high - low
-        if (
-            not 0 <= start < end <= len(source.text)
-            or self.text[low:high] != source.text[start:end]
-        ):
-            raise ValueError("Extraction entry range does not copy prepared source")
-        if record := self.projections.get(path):
-            span = source.span(path, start, end, layer="projected")
-            span["original_source"] = original_locator(
-                span, record, {}, text=source.text
-            )
-            return span
-        return source.span(path, start, end)
-
-    def spans(self, start, end):
-        return [span for _, _, span in self.pieces(start, end)]
+    def span(self, start, end):
+        return self.entry_index.span(ENTRY, start, end, layer="prepared")
 
 
 def extract_source(source: PreparedSource) -> dict:
@@ -143,16 +81,17 @@ def extract_source(source: PreparedSource) -> dict:
             "material_sha256": source.manifest_sha256,
             "package_sha256": manifest.get("package_sha256"),
             "source_tree_sha256": manifest["source_tree_sha256"],
-            "entry_sha256": manifest["artifacts"]["entry.tex"],
+            "entry_sha256": manifest["artifacts"][ENTRY],
             "source_map_sha256": manifest["artifacts"].get("source-map.json"),
-            "entry": manifest["entry"],
+            "entry": ENTRY,
             "preparation_version": manifest["rule_version"],
             "status": manifest["status"],
             "stages": manifest["stages"],
             "capabilities": manifest["preparation_capabilities"],
         },
         "source": {
-            "files": manifest["sources"],
+            "files": [{"path": ENTRY, "sha256": manifest["artifacts"][ENTRY],
+                       "size_bytes": source.entry_index.byte_at(len(source.text))}],
             "units": _units(source),
             "body_range": document["body_range"],
             **{
@@ -193,7 +132,7 @@ def _kind(node, headings):
     return "table" if "rows" in node else _FLOATS.get(name, "environment")
 
 
-def _unit(source, identifier, kind, name, bounds, data, *, spans=None):
+def _unit(source, identifier, kind, name, bounds, data):
     a, b = bounds
     return {
         "id": identifier,
@@ -202,7 +141,7 @@ def _unit(source, identifier, kind, name, bounds, data, *, spans=None):
         "entry_range": bounds,
         "latex": source.text[a:b],
         "data": data,
-        "source_spans": source.spans(a, b) if spans is None else spans,
+        "source_spans": [source.span(a, b)],
     }
 
 
@@ -220,7 +159,7 @@ def _node_units(source):
         if kind == "section":
             data.update(headings[node["id"]])
         parent = nodes.get(node["parent"])
-        bounds, spans = _unit_range(source.text, node, parent, kind, data)
+        bounds = _unit_range(source.text, node, parent, kind, data)
         yield _unit(
             source,
             node["id"],
@@ -228,12 +167,11 @@ def _node_units(source):
             node["name"],
             bounds,
             data,
-            spans=spans,
         )
 
 
 def _unit_range(text, node, parent, kind, data):
-    original = node["range"], node["source_spans"]
+    original = node["range"]
     if kind not in METADATA | {"caption"} or node.get("arguments"):
         return original
     start, end = node["range"]
@@ -243,7 +181,7 @@ def _unit_range(text, node, parent, kind, data):
         data["argument_status"] = "unresolved"
         return original
     data["arguments"] = [text[a:b] for _, _, a, b in args]
-    return [start, args[-1][1]], None
+    return [start, args[-1][1]]
 
 
 def _literal_arguments(text, end, name):
